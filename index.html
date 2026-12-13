@@ -4305,7 +4305,7 @@ input, textarea { caret-color: var(--accent); }
   const roundMode = (n = N()) => n.spinMode === "round";
   function queueSpin(n, g, spunBy) { (n.queue = n.queue || []).push({ gameId: g.id, spunBy, by: g.by }); advanceTurn(n); }
   function nextFromQueue(n) {
-    if (n.pending || !n.queueOn) return;
+    if (n.pending || !n.queueOn || n.reorder) return;
     const q = n.queue || [];
     if (!q.length) { n.queueOn = false; toast("Round done! Time for everyone to spin again."); say("Round done. Everyone spins again."); return; }
     n.pending = Object.assign(q.shift(), { queued: true });
@@ -4315,17 +4315,22 @@ input, textarea { caret-color: var(--accent); }
     const q = n.queue || []; if (!q.length) return "";
     const all = q.length >= n.players.length;
     return `<div class="panel stack round-queue">
-      <div class="row" style="justify-content:space-between"><h3>${n.queueOn ? "Up next this round" : "This round's games"}</h3>
-        <span class="muted num">${n.queueOn ? `${q.length} to go` : `${q.length} of ${n.players.length} spun`}</span></div>
+      <div class="row" style="justify-content:space-between"><h3>${n.queueOn ? "Up next this round" : n.reorder ? "This round's order" : "This round's games"}</h3>
+        <span class="muted num">${n.queueOn ? `${q.length} to go` : n.reorder ? `${q.length} left` : `${q.length} of ${n.players.length} spun`}</span></div>
       <ol class="rq-list">${q.map((x, i) => { const g = gameById(x.gameId); return `<li>
         <span class="rq-n num">${i + 1}</span>
         <span class="rq-t"><b>${esc(g?.title || "?")}</b><br><span class="muted">spun by ${pnameHTML(playerById(x.spunBy))}${playerById(x.by) ? ` · ${esc(playerById(x.by).name)}'s pick` : ""}</span></span>
         <span class="rq-btns"><button class="btn small ghost" type="button" data-qup="${i}" ${i ? "" : "disabled"} aria-label="Move ${esc(g?.title || "")} up">↑</button><button class="btn small ghost" type="button" data-qdown="${i}" ${i < q.length - 1 ? "" : "disabled"} aria-label="Move ${esc(g?.title || "")} down">↓</button><button class="btn small ghost" type="button" data-qdel="${i}" aria-label="Put ${esc(g?.title || "")} back on the wheel">✕</button></span>
       </li>`; }).join("")}</ol>
-      ${n.queueOn ? "" : `<div class="muted" style="font-size:.85rem">${all ? "Everyone has spun. Set the order with ↑ and ↓, then start the round." : "Keep spinning until everyone has a game, or start with these. Use ↑ and ↓ to set the order."} ✕ puts a game back on the wheel.</div>
+      ${n.queueOn ? (canReorder(n) ? `<div class="row"><button class="btn small" type="button" id="queueReorder">↕ Change the order</button><span class="muted" style="font-size:.85rem">${esc(gameById(n.pending?.gameId)?.title || "The current game")} goes back in the list too.</span></div>` : "")
+        : n.reorder ? `<div class="muted" style="font-size:.85rem">Move games with ↑ and ↓, then carry on. ✕ puts a game back on the wheel.</div>
+      <div class="row"><button class="btn primary big" type="button" id="queueStart">Carry on in this order</button>${q.length > 1 ? `<button class="btn" type="button" id="queueShuffle">🎲 Shuffle the order</button>` : ""}</div>`
+        : `<div class="muted" style="font-size:.85rem">${all ? "Everyone has spun. Set the order with ↑ and ↓, then start the round." : "Keep spinning until everyone has a game, or start with these. Use ↑ and ↓ to set the order."} ✕ puts a game back on the wheel.</div>
       <div class="row"><button class="btn primary ${all ? "big" : ""}" type="button" id="queueStart">${all ? "Play them in this order" : `Start with these ${q.length}`}</button>${q.length > 1 ? `<button class="btn" type="button" id="queueShuffle">🎲 Shuffle the order</button>` : ""}</div>`}
     </div>`;
   }
+  // the order can be changed while nothing else is in the way: the current game is this round's (not a called-in one) and nothing is paused
+  const canReorder = (n) => n.queueOn && !n.wild && !(n.paused || []).length && (!n.pending || n.pending.queued);
   const callable = () => { const busy = onDeck(); return remaining().filter((g) => !busy.has(g.id)); };
   // bring back the game that was paused when this one was called in, if any
   function resumePaused() {
@@ -4412,7 +4417,7 @@ input, textarea { caret-color: var(--accent); }
     const pend = n.pending && gameById(n.pending.gameId);
     const injected = !!(n.pending && n.pending.injected);
     const st = streaks(), riv = rivalry();
-    const lineupFull = roundMode(n) && !n.queueOn && (n.queue || []).length >= n.players.length;
+    const lineupFull = !n.queueOn && (!!n.reorder || (roundMode(n) && (n.queue || []).length >= n.players.length));
     $("#hubSpin").disabled = !!pend || !!n.wild || !list.length || mainWheel.spinning || lineupFull || !!n.queueOn;
     $("#poolCtl").innerHTML = `
       <div class="seg" role="group" aria-label="Wheel style"><button type="button" data-wstyle="big" aria-pressed="${wheelStyle() === "big"}">Big wheel</button><button type="button" data-wstyle="classic" aria-pressed="${wheelStyle() === "classic"}">Round wheel</button></div>
@@ -4434,7 +4439,8 @@ input, textarea { caret-color: var(--accent); }
             : `<button type="button" class="chip ${now ? "now" : ""}" data-turn="${i}" aria-pressed="${now}" aria-label="${esc(p.name)} spins next">${inner}</button>`;
         }).join("")}${(n.dir || 1) < 0 ? `<span class="chip">↺ reversed</span>` : ""}</div>
         ${!pend && !n.wild && !lineupFull && !n.queueOn && n.players.length > 1 ? `<div class="muted" style="font-size:.82rem">Tap a name to let them spin next${roundMode(n) ? "" : ", so any player's game can go first"}.</div>` : ""}
-        ${roundMode(n) && !n.queueOn && !pend && !n.wild ? `<div class="note">🔄 Everyone spins first. ${lineupFull ? "Everyone has spun, so set the order below." : `Each spin goes into this round's lineup (${(n.queue || []).length} of ${n.players.length} so far). Then you choose the order to play them in.`}</div>` : ""}
+        ${n.reorder && !n.queueOn && !pend && !n.wild ? `<div class="note">↕ Changing this round's order. Move the games below, then carry on.</div>` : ""}
+        ${roundMode(n) && !n.reorder && !n.queueOn && !pend && !n.wild ? `<div class="note">🔄 Everyone spins first. ${lineupFull ? "Everyone has spun, so set the order below." : `Each spin goes into this round's lineup (${(n.queue || []).length} of ${n.players.length} so far). Then you choose the order to play them in.`}</div>` : ""}
         ${n.nextMod?.double ? `<div class="note">★ Double or nothing: the next game's shots are doubled.</div>` : ""}
         ${n.nextMod?.grudge ? `<div class="note">⚔️ Next game is a grudge match: <b>${esc(pnameById(n.nextMod.grudge[0]))}</b> vs <b>${esc(pnameById(n.nextMod.grudge[1]))}</b>. Loser drinks double. <button class="btn small ghost" type="button" id="cancelGrudge">Cancel</button></div>` : ""}
         ${!pend && !n.wild && riv && !n.nextMod?.grudge ? `<div class="note">⚔️ Rivalry: <b>${esc(pnameById(riv.a))}</b> has beaten <b>${esc(pnameById(riv.b))}</b> ${riv.w}–${riv.l} tonight. <button class="btn small" type="button" id="grudgeBtn" data-a="${riv.a}" data-b="${riv.b}">Make the next game a grudge match</button></div>` : ""}
@@ -4485,6 +4491,7 @@ input, textarea { caret-color: var(--accent); }
           <div style="min-width:0">
             <div class="eyebrow">${esc(SKINS[S.skin].landed)} · ${injected ? "called in" : "picked by " + esc(picker?.name || "?")}</div>
             <div class="game-title">${esc(g.title)}</div>
+            ${n.pending?.queued && canReorder(n) && (n.queue || []).length ? `<button class="btn small ghost" type="button" data-reorder style="margin-top:6px">↕ Wrong order? Change it</button>` : ""}
           </div>
         </div>
         ${subPickerHTML(g)}
@@ -4612,13 +4619,24 @@ input, textarea { caret-color: var(--accent); }
     }
     if (t.dataset.qdel != null) {
       const [x] = (n.queue || []).splice(+t.dataset.qdel, 1);
+      if (n.reorder && !(n.queue || []).length) n.reorder = false; // nothing left to order: the round is over
       save(); renderSpin(); if (x) toast(`${gameById(x.gameId)?.title || "That game"} is back on the wheel`); return;
     }
     if (t.id === "queueShuffle") { const q = n.queue || []; for (let i = q.length - 1; i > 0; i--) { const j = randInt(i + 1); [q[i], q[j]] = [q[j], q[i]]; } save(); renderSpin(); return; }
+    if (t.id === "queueReorder" || t.hasAttribute("data-reorder")) {
+      if (!canReorder(n)) return;
+      // the current game goes back to the top of the list; nothing has been recorded for it yet
+      if (n.pending) { const back = Object.assign({}, n.pending); delete back.queued; (n.queue = n.queue || []).unshift(back); }
+      n.pending = null; form = null; mainWheel._parked = false;
+      n.queueOn = false; n.reorder = true; pickOpen = false;
+      save(); renderSpin(); $("#spinSide .round-queue")?.scrollIntoView({ block: "nearest" });
+      toast("Change the order, then carry on"); return;
+    }
     if (t.id === "queueStart") {
-      n.queueOn = true; pickOpen = false; nextFromQueue(n); save(); fanfare(); renderSpin();
+      const again = !!n.reorder;
+      n.reorder = false; n.queueOn = true; pickOpen = false; nextFromQueue(n); save(); fanfare(); renderSpin();
       const g = n.pending && gameById(n.pending.gameId);
-      if (g) say(`Round order set. First up: ${g.title}.`);
+      if (g) say(again ? `New order. Up first: ${g.title}.` : `Round order set. First up: ${g.title}.`);
       return;
     }
     if (t.id === "grudgeBtn") { n.nextMod = Object.assign({}, n.nextMod, { grudge: [t.dataset.a, t.dataset.b] }); save(); renderSpin(); toast("Grudge match set for the next game"); return; }
@@ -4781,7 +4799,7 @@ input, textarea { caret-color: var(--accent); }
 
   async function doSpin() {
     const n = N();
-    if (mainWheel.spinning || n.pending || !n.started) return;
+    if (mainWheel.spinning || n.pending || !n.started || n.reorder) return;
     refreshWheel();
     const items = mainWheel.items; if (!items.length) return;
     const k = randInt(items.length);
@@ -4955,7 +4973,7 @@ input, textarea { caret-color: var(--accent); }
     if (r && r.queued && !n.wild && gameById(r.gameId)) {
       if (n.pending?.queued) { const back = Object.assign({}, n.pending); delete back.queued; (n.queue = n.queue || []).unshift(back); }
       if (!n.pending || n.pending.queued) {
-        n.pending = { gameId: r.gameId, spunBy: r.spunBy, by: r.by, queued: true }; n.queueOn = true;
+        n.pending = { gameId: r.gameId, spunBy: r.spunBy, by: r.by, queued: true }; n.queueOn = true; n.reorder = false;
         if (r.mod) n.nextMod = r.mod;
         form = null; mainWheel._parked = false;
         save(); renderAll(); toast(`Last round undone. ${r.title} is back up, so record it again.`); return;
