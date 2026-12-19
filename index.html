@@ -1431,6 +1431,8 @@ label.field { display: grid; gap: 4px; font-size: .85rem; color: var(--muted); }
 .art-av svg, .emoji-grid button svg { width: 100%; height: 100%; display: block; }
 .photo-av img { width: 100%; height: 100%; display: block; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--fg) 55%, transparent); }
 .photo-av.big { width: 40px; height: 40px; vertical-align: middle; }
+.av-canvas { border-radius: 12px; touch-action: none; cursor: grab; background: #000; max-width: 100%; }
+.av-canvas:active { cursor: grabbing; }
 .av-photo-row { align-items: center; gap: 8px; margin-bottom: 8px; }
 .emoji-grid button svg { width: 1.5em; height: 1.5em; margin: auto; }
 .avatar-btn .art-av { width: 30px; height: 30px; vertical-align: middle; }
@@ -3958,6 +3960,89 @@ input, textarea { caret-color: var(--accent); }
     src.src = u; picIcons.set(u, out); return out;
   }
   // a picked photo is cropped to the middle square and shrunk to 160px, about 8 KB, so it can sync with the night
+  // Adjust photo: zoom (slider, pinch, or mouse wheel), drag to move, and rotate inside a circle before it's saved
+  let avCrop = null;
+  const AV_VIEW = 260;
+  async function openAvCrop(pid, file) {
+    const img = await createImageBitmap(file);
+    avCrop = { pid, img, zoom: 1, ox: 0, oy: 0, rot: 0, ptrs: new Map(), pinch: null };
+    openSheet("avCrop");
+  }
+  function avDims() {
+    const c = avCrop, r = c.rot % 180 !== 0, w = r ? c.img.height : c.img.width, h = r ? c.img.width : c.img.height;
+    const s = Math.max(AV_VIEW / w, AV_VIEW / h) * c.zoom; return { w, h, s };
+  }
+  function avClamp() {
+    const c = avCrop, { w, h, s } = avDims(), mx = Math.max(0, (w * s - AV_VIEW) / 2), my = Math.max(0, (h * s - AV_VIEW) / 2);
+    c.ox = Math.max(-mx, Math.min(mx, c.ox)); c.oy = Math.max(-my, Math.min(my, c.oy));
+  }
+  // draws the photo into a size×size canvas the way the preview shows it
+  function avPaint(g, size) {
+    const c = avCrop, k = size / AV_VIEW, { s } = avDims();
+    g.save(); g.translate(size / 2 + c.ox * k, size / 2 + c.oy * k); g.rotate((c.rot * Math.PI) / 180);
+    const sk = s * k; g.drawImage(c.img, (-c.img.width * sk) / 2, (-c.img.height * sk) / 2, c.img.width * sk, c.img.height * sk); g.restore();
+  }
+  function avDraw() {
+    const cv = $("#avCanvas"); if (!cv || !avCrop) return;
+    const dpr = Math.min(3, window.devicePixelRatio || 1), size = Math.round(AV_VIEW * dpr);
+    if (cv.width !== size) { cv.width = cv.height = size; }
+    const g = cv.getContext("2d"); g.clearRect(0, 0, size, size);
+    avPaint(g, size);
+    // dim everything outside the circle that will be kept
+    g.save(); g.fillStyle = "rgba(0,0,0,.55)"; g.beginPath(); g.rect(0, 0, size, size); g.arc(size / 2, size / 2, size / 2 - 2 * dpr, 0, Math.PI * 2, true); g.fill("evenodd");
+    g.lineWidth = 2 * dpr; g.strokeStyle = "rgba(255,255,255,.9)"; g.beginPath(); g.arc(size / 2, size / 2, size / 2 - 2 * dpr, 0, Math.PI * 2); g.stroke(); g.restore();
+  }
+  function avCropHTML() {
+    const p = avCrop && playerById(avCrop.pid);
+    if (!p) return `<div class="muted">That player is gone.</div>`;
+    return `<div class="stack av-crop" style="gap:12px;align-items:center">
+      <div class="muted" style="text-align:center">Drag to move, and zoom with the slider or a pinch. Only what's inside the circle is kept.</div>
+      <canvas id="avCanvas" class="av-canvas" style="width:${AV_VIEW}px;height:${AV_VIEW}px" aria-label="Photo preview. Drag to move it."></canvas>
+      <div class="row av-zoom" style="width:100%;max-width:${AV_VIEW + 40}px">
+        <span aria-hidden="true">➖</span><input type="range" id="avZoom" min="1" max="4" step="0.01" value="${avCrop.zoom}" aria-label="Zoom" style="flex:1"><span aria-hidden="true">➕</span>
+      </div>
+      <div class="row" style="justify-content:center">
+        <button class="btn small ghost" type="button" id="avRotate">↻ Rotate</button>
+        <button class="btn small ghost" type="button" id="avReset">Reset</button>
+      </div>
+      <div class="row" style="justify-content:center">
+        <button class="btn primary" type="button" id="avSave">Use this photo</button>
+        <button class="btn ghost" type="button" id="closeSheet2">Cancel</button>
+      </div>
+    </div>`;
+  }
+  function avSetZoom(z, keep = true) {
+    const c = avCrop, old = c.zoom; c.zoom = Math.max(1, Math.min(4, z));
+    if (keep) { c.ox *= c.zoom / old; c.oy *= c.zoom / old; } // zoom around the middle
+    avClamp(); avDraw(); const sl = $("#avZoom"); if (sl && +sl.value !== c.zoom) sl.value = c.zoom;
+  }
+  $("#sheet").addEventListener("input", (e) => { if (sheetKind === "avCrop" && avCrop && e.target.id === "avZoom") avSetZoom(+e.target.value); });
+  $("#sheet").addEventListener("pointerdown", (e) => {
+    if (sheetKind !== "avCrop" || !avCrop || e.target.id !== "avCanvas") return;
+    e.target.setPointerCapture(e.pointerId); avCrop.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (avCrop.ptrs.size === 2) { const [a, b] = [...avCrop.ptrs.values()]; avCrop.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: avCrop.zoom }; }
+  });
+  $("#sheet").addEventListener("pointermove", (e) => {
+    if (sheetKind !== "avCrop" || !avCrop || !avCrop.ptrs.has(e.pointerId)) return;
+    const prev = avCrop.ptrs.get(e.pointerId); avCrop.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (avCrop.ptrs.size === 2 && avCrop.pinch) { const [a, b] = [...avCrop.ptrs.values()]; avSetZoom(avCrop.pinch.z * Math.hypot(a.x - b.x, a.y - b.y) / (avCrop.pinch.d || 1)); return; }
+    avCrop.ox += e.clientX - prev.x; avCrop.oy += e.clientY - prev.y; avClamp(); avDraw();
+  });
+  const avUp = (e) => { if (avCrop) { avCrop.ptrs.delete(e.pointerId); if (avCrop.ptrs.size < 2) avCrop.pinch = null; } };
+  $("#sheet").addEventListener("pointerup", avUp); $("#sheet").addEventListener("pointercancel", avUp);
+  $("#sheet").addEventListener("wheel", (e) => { if (sheetKind === "avCrop" && avCrop && e.target.id === "avCanvas") { e.preventDefault(); avSetZoom(avCrop.zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08)); } }, { passive: false });
+  $("#sheet").addEventListener("click", (e) => {
+    if (sheetKind !== "avCrop" || !avCrop) return;
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.id === "avRotate") { avCrop.rot = (avCrop.rot + 90) % 360; avCrop.ox = avCrop.oy = 0; avClamp(); avDraw(); return; }
+    if (b.id === "avReset") { avCrop.rot = 0; avCrop.ox = avCrop.oy = 0; avSetZoom(1, false); return; }
+    if (b.id === "avSave") {
+      const p = playerById(avCrop.pid); if (!p) return closeSheet();
+      const out = document.createElement("canvas"); out.width = out.height = 160; avPaint(out.getContext("2d"), 160);
+      p.pic = out.toDataURL("image/jpeg", 0.82); N().sample = false;
+      avCrop = null; save(); closeSheet(); renderSetup(); renderSpin(); toast(`📷 ${p.name}'s photo is set`);
+    }
+  });
   async function avatarFromFile(file) {
     const img = await createImageBitmap(file), side = Math.min(img.width, img.height);
     const c = document.createElement("canvas"); c.width = c.height = 160;
@@ -4059,9 +4144,8 @@ input, textarea { caret-color: var(--accent); }
   });
   $("#view-setup").addEventListener("change", async (e) => {
     if (e.target.dataset.avfile) {
-      const p = playerById(e.target.dataset.avfile), f = e.target.files[0]; if (!p || !f) return;
-      try { p.pic = await avatarFromFile(f); N().sample = false; save(); renderSetup(); renderSpin(); toast(`📷 ${p.name}'s photo is set`); }
-      catch { toast("That photo couldn't be used. Try a different one."); }
+      const p = playerById(e.target.dataset.avfile), f = e.target.files[0]; e.target.value = ""; if (!p || !f) return;
+      try { await openAvCrop(p.id, f); } catch { toast("That photo couldn't be used. Try a different one."); }
       return;
     }
     if (e.target.id === "perPlayer") {
@@ -6294,14 +6378,15 @@ input, textarea { caret-color: var(--accent); }
   function closeSheet() { const was = sheetKind; $("#sheet").hidden = true; sheetKind = null; if (was === "builder" && draft) endBuilder(); }
   function renderSheet() {
     if (!sheetKind) return;
-    const heads = { subEdit: ["Mini-games", "Edit the list"], roundEdit: ["Fix a round", "Edit round"], previously: ["Previously on", "Pour Decisions"], recap: ["End of the night", "Night recap"], trophies: ["Across every night", "Trophy case"], finale: ["Tonight's grand finale", "Finale bracket"], end: ["Wrap up tonight", "End the night"], sync: ["Several phones, one night", "Live sync"], share: ["Bring your friends", "Share the app"], import: ["From another phone", "Open this night?"], builder: [draftEditing ? "Edit your theme" : "Make it yours", "Theme builder"] };
+    const heads = { avCrop: ["Player photo", "Adjust photo"], subEdit: ["Mini-games", "Edit the list"], roundEdit: ["Fix a round", "Edit round"], previously: ["Previously on", "Pour Decisions"], recap: ["End of the night", "Night recap"], trophies: ["Across every night", "Trophy case"], finale: ["Tonight's grand finale", "Finale bracket"], end: ["Wrap up tonight", "End the night"], sync: ["Several phones, one night", "Live sync"], share: ["Bring your friends", "Share the app"], import: ["From another phone", "Open this night?"], builder: [draftEditing ? "Edit your theme" : "Make it yours", "Theme builder"] };
     $("#sheetEyebrow").textContent = heads[sheetKind][0];
     $("#sheetTitle").textContent = heads[sheetKind][1];
     setTimeout(() => hydratePhotos($("#sheetBody")), 0);
-    $("#sheetBody").innerHTML = sheetKind === "subEdit" ? subEditHTML() : sheetKind === "roundEdit" ? roundEditHTML() : sheetKind === "previously" ? previouslyHTML() : sheetKind === "recap" ? recapHTML(sheetNight) : sheetKind === "trophies" ? trophyCaseHTML(true) : sheetKind === "import" ? importHTML() : sheetKind === "builder" ? builderHTML() : sheetKind === "end" ? endHTML() : sheetKind === "sync" ? syncHTML() : sheetKind === "share" ? shareHTML() : finaleHTML();
+    $("#sheetBody").innerHTML = sheetKind === "avCrop" ? avCropHTML() : sheetKind === "subEdit" ? subEditHTML() : sheetKind === "roundEdit" ? roundEditHTML() : sheetKind === "previously" ? previouslyHTML() : sheetKind === "recap" ? recapHTML(sheetNight) : sheetKind === "trophies" ? trophyCaseHTML(true) : sheetKind === "import" ? importHTML() : sheetKind === "builder" ? builderHTML() : sheetKind === "end" ? endHTML() : sheetKind === "sync" ? syncHTML() : sheetKind === "share" ? shareHTML() : finaleHTML();
     if (sheetKind === "share") drawShareQr();
     if (sheetKind === "builder") previewDraft();
     if (sheetKind === "roundEdit") reTotal();
+    if (sheetKind === "avCrop") avDraw();
   }
   $("#closeSheet").addEventListener("click", closeSheet);
   $("#sheet").addEventListener("click", async (e) => {
