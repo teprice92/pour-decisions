@@ -3946,7 +3946,7 @@ input, textarea { caret-color: var(--accent); }
   // the photo as a round image for the wheel canvases (made once per photo)
   const picIcons = new Map();
   // past nights don't keep photos (they'd add up in storage); the emoji stays as the fallback
-  const dropPics = (night) => (night.players || []).forEach((p) => delete p.pic);
+  const dropPics = (night) => (night.players || []).forEach((p) => { delete p.pic; delete p.picSrc; delete p.picCrop; });
   function picIcon(u) {
     if (!picOK(u)) return null;
     if (picIcons.has(u)) return picIcons.get(u);
@@ -3963,10 +3963,26 @@ input, textarea { caret-color: var(--accent); }
   // Adjust photo: zoom (slider, pinch, or mouse wheel), drag to move, and rotate inside a circle before it's saved
   let avCrop = null;
   const AV_VIEW = 260;
-  async function openAvCrop(pid, file) {
-    const img = await createImageBitmap(file);
-    avCrop = { pid, img, zoom: 1, ox: 0, oy: 0, rot: 0, ptrs: new Map(), pinch: null };
+  // file: a newly picked photo; or edit an existing one from its saved original (or, on a phone without it, the photo itself)
+  async function openAvCrop(pid, file, editing = false) {
+    const p = playerById(pid); let src = file, srcKey = null, crop = null;
+    if (editing && p) {
+      const saved = p.picSrc ? await PhotoDB.get(p.picSrc).catch(() => null) : null;
+      if (saved) { src = saved; srcKey = p.picSrc; crop = p.picCrop; } else src = await (await fetch(p.pic)).blob();
+    }
+    const img = await createImageBitmap(src);
+    avCrop = { pid, img, file: editing ? null : file, srcKey, zoom: 1, ox: 0, oy: 0, rot: 0, ptrs: new Map(), pinch: null };
+    if (crop) Object.assign(avCrop, { zoom: +crop.zoom || 1, ox: +crop.ox || 0, oy: +crop.oy || 0, rot: +crop.rot || 0 });
+    avClamp();
     openSheet("avCrop");
+  }
+  // the original is kept on this phone (shrunk to 1000px) so the photo can be re-adjusted later without losing quality
+  async function avKeepSource(file) {
+    const img = await createImageBitmap(file), k = Math.min(1, 1000 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85)), key = "avsrc_" + uid();
+    await PhotoDB.put(key, blob); return { key, img: await createImageBitmap(blob) };
   }
   function avDims() {
     const c = avCrop, r = c.rot % 180 !== 0, w = r ? c.img.height : c.img.width, h = r ? c.img.width : c.img.height;
@@ -3996,7 +4012,7 @@ input, textarea { caret-color: var(--accent); }
     const p = avCrop && playerById(avCrop.pid);
     if (!p) return `<div class="muted">That player is gone.</div>`;
     return `<div class="stack av-crop" style="gap:12px;align-items:center">
-      <div class="muted" style="text-align:center">Drag to move, and zoom with the slider or a pinch. Only what's inside the circle is kept.</div>
+      <div class="muted" style="text-align:center">Drag to move, and zoom with the slider or a pinch. Only what's inside the circle is kept.${!avCrop.file && !avCrop.srcKey ? " The full photo isn't on this phone, so you're adjusting the saved circle. Pick the photo again to zoom out further." : ""}</div>
       <canvas id="avCanvas" class="av-canvas" style="width:${AV_VIEW}px;height:${AV_VIEW}px" aria-label="Photo preview. Drag to move it."></canvas>
       <div class="row av-zoom" style="width:100%;max-width:${AV_VIEW + 40}px">
         <span aria-hidden="true">➖</span><input type="range" id="avZoom" min="1" max="4" step="0.01" value="${avCrop.zoom}" aria-label="Zoom" style="flex:1"><span aria-hidden="true">➕</span>
@@ -4038,6 +4054,12 @@ input, textarea { caret-color: var(--accent); }
     if (b.id === "avReset") { avCrop.rot = 0; avCrop.ox = avCrop.oy = 0; avSetZoom(1, false); return; }
     if (b.id === "avSave") {
       const p = playerById(avCrop.pid); if (!p) return closeSheet();
+      if (avCrop.file) {
+        // a new photo: keep its original (the crop math is the same on the shrunk copy, since sizes are relative to the view)
+        avKeepSource(avCrop.file).then(({ key }) => { if (p.picSrc && p.picSrc !== key) PhotoDB.del(p.picSrc).catch(() => {}); p.picSrc = key; save(); }).catch(() => {});
+      }
+      if (!avCrop.file && !avCrop.srcKey) { p.picSrc = undefined; p.picCrop = undefined; } // re-cut from the circle itself: the old original no longer matches
+      else p.picCrop = { zoom: +avCrop.zoom.toFixed(3), ox: Math.round(avCrop.ox), oy: Math.round(avCrop.oy), rot: avCrop.rot };
       const out = document.createElement("canvas"); out.width = out.height = 160; avPaint(out.getContext("2d"), 160);
       p.pic = out.toDataURL("image/jpeg", 0.82); N().sample = false;
       avCrop = null; save(); closeSheet(); renderSetup(); renderSpin(); toast(`📷 ${p.name}'s photo is set`);
@@ -4084,7 +4106,7 @@ input, textarea { caret-color: var(--accent); }
             </details>
             ${avatarOpen === p.id ? `<div class="avatar-pick">
               <div class="row av-photo-row"><label class="btn small" for="avFile-${p.id}">📷 ${picOK(p.pic) ? "Change photo" : "Use a photo"}</label><input type="file" id="avFile-${p.id}" data-avfile="${p.id}" accept="image/*" hidden>
-                ${picOK(p.pic) ? `<span class="art-av photo-av big" aria-hidden="true"><img src="${p.pic}" alt=""></span><button class="btn small ghost danger" type="button" data-avdel="${p.id}">Remove photo</button>` : ""}</div>
+                ${picOK(p.pic) ? `<span class="art-av photo-av big" aria-hidden="true"><img src="${p.pic}" alt=""></span><button class="btn small" type="button" data-avedit="${p.id}">✎ Adjust</button><button class="btn small ghost danger" type="button" data-avdel="${p.id}">Remove photo</button>` : ""}</div>
               <div class="emoji-grid">${Object.entries(AVATAR_ART).map(([k, a]) => `<button type="button" data-art="${k}" aria-label="${a.label}" aria-pressed="${p.art === k && !picOK(p.pic)}">${a.svg}</button>`).join("")}${EMOJIS.map((e) => `<button type="button" data-emoji="${e}" aria-pressed="${!p.art && !picOK(p.pic) && p.emoji === e}">${e}</button>`).join("")}<button type="button" data-emoji="" aria-label="No emoji">✕</button></div>
               <div class="color-row">${PCOLORS.map((c) => `<button type="button" data-pcolor="${c}" style="background:${c}" aria-label="Color ${c}" aria-pressed="${p.color === c}"></button>`).join("")}</div>
             </div>` : ""}
@@ -4175,15 +4197,17 @@ input, textarea { caret-color: var(--accent); }
     if (card && card.dataset.pid !== activePid() && !e.target.closest("button, input")) {
       activeId = card.dataset.pid; renderSetup(); return;
     }
+    const ave = e.target.closest("[data-avedit]");
+    if (ave) { openAvCrop(ave.dataset.avedit, null, true).catch(() => toast("That photo couldn't be opened")); return; }
     const avd = e.target.closest("[data-avdel]");
-    if (avd) { const p = playerById(avd.dataset.avdel); if (p) { p.pic = undefined; n.sample = false; save(); renderSetup(); } return; }
+    if (avd) { const p = playerById(avd.dataset.avdel); if (p) { if (p.picSrc) PhotoDB.del(p.picSrc).catch(() => {}); p.pic = p.picSrc = p.picCrop = undefined; n.sample = false; save(); renderSetup(); } return; }
     const av = e.target.closest("[data-avatar]");
     if (av) { avatarOpen = avatarOpen === av.dataset.avatar ? null : av.dataset.avatar; renderSetup(); return; }
     const em = e.target.closest("[data-emoji]"), pc = e.target.closest("[data-pcolor]"), art = e.target.closest("[data-art]");
     if ((em || pc || art) && card) {
       const p = playerById(card.dataset.pid);
-      if (em) { p.emoji = em.dataset.emoji || undefined; p.art = undefined; p.pic = undefined; }
-      if (art) { p.art = art.dataset.art; p.emoji = AVATAR_ART[p.art].emoji; p.pic = undefined; }
+      if (em) { p.emoji = em.dataset.emoji || undefined; p.art = undefined; p.pic = p.picSrc = p.picCrop = undefined; }
+      if (art) { p.art = art.dataset.art; p.emoji = AVATAR_ART[p.art].emoji; p.pic = p.picSrc = p.picCrop = undefined; }
       if (pc) p.color = pc.dataset.pcolor;
       n.sample = false; save(); renderSetup(); return;
     }
@@ -6856,7 +6880,7 @@ input, textarea { caret-color: var(--accent); }
     old.ended = Date.now(); old.pending = null;
     S.archive.push(old);
     const per = old.perPlayer;
-    const crew = (p, titles) => Object.assign(mkPlayer(p.name, titles, Math.max(per, titles.length)), { emoji: p.emoji, color: p.color, art: p.art, pic: p.pic, nicks: p.nicks, glass: p.glass, winLine: p.winLine, drinkLine: p.drinkLine });
+    const crew = (p, titles) => Object.assign(mkPlayer(p.name, titles, Math.max(per, titles.length)), { emoji: p.emoji, color: p.color, art: p.art, pic: p.pic, picSrc: p.picSrc, picCrop: p.picCrop, nicks: p.nicks, glass: p.glass, winLine: p.winLine, drinkLine: p.drinkLine });
     const players = mode === "same" ? old.players.map((p) => crew(p, p.games.map((g) => g.title)))
       : mode === "keep" ? old.players.map((p) => crew(p, []))
       : [mkPlayer("Player 1", [], per), mkPlayer("Player 2", [], per)];
