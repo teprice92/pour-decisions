@@ -1429,6 +1429,9 @@ label.field { display: grid; gap: 4px; font-size: .85rem; color: var(--muted); }
 .avatar-btn { width: 40px; height: 40px; flex: none; border-radius: 50%; border: 3px solid var(--pc); background: var(--panel-2); font-size: 1.3rem; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
 .art-av { display: inline-block; width: 1.25em; height: 1.25em; vertical-align: -0.25em; }
 .art-av svg, .emoji-grid button svg { width: 100%; height: 100%; display: block; }
+.photo-av img { width: 100%; height: 100%; display: block; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--fg) 55%, transparent); }
+.photo-av.big { width: 40px; height: 40px; vertical-align: middle; }
+.av-photo-row { align-items: center; gap: 8px; margin-bottom: 8px; }
 .emoji-grid button svg { width: 1.5em; height: 1.5em; margin: auto; }
 .avatar-btn .art-av { width: 30px; height: 30px; vertical-align: middle; }
 .scard .pname .art-av { width: 1.4em; height: 1.4em; }
@@ -3931,9 +3934,36 @@ input, textarea { caret-color: var(--accent); }
     }
     return artImages[k];
   }
-  const avatarHTML = (p) => (p && p.art && AVATAR_ART[p.art] ? `<span class="art-av" aria-hidden="true">${AVATAR_ART[p.art].svg}</span>` : esc(p?.emoji || ""));
+  // a player's own photo (p.pic: a small square JPEG data URL) wins over the drawn avatar and the emoji
+  const picOK = (u) => typeof u === "string" && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(u);
+  const hasAvatar = (p) => !!p && (picOK(p.pic) || !!(p.art && AVATAR_ART[p.art]));
+  const avatarHTML = (p) => (p && picOK(p.pic) ? `<span class="art-av photo-av" aria-hidden="true"><img src="${p.pic}" alt=""></span>`
+    : p && p.art && AVATAR_ART[p.art] ? `<span class="art-av" aria-hidden="true">${AVATAR_ART[p.art].svg}</span>` : esc(p?.emoji || ""));
   // player name with avatar, for HTML spots that can show the drawing
-  const pnameHTML = (p) => (p && p.art && AVATAR_ART[p.art] ? `${avatarHTML(p)} ${esc(p.name)}` : esc(pname(p)));
+  const pnameHTML = (p) => (hasAvatar(p) ? `${avatarHTML(p)} ${esc(p.name)}` : esc(pname(p)));
+  // the photo as a round image for the wheel canvases (made once per photo)
+  const picIcons = new Map();
+  // past nights don't keep photos (they'd add up in storage); the emoji stays as the fallback
+  const dropPics = (night) => (night.players || []).forEach((p) => delete p.pic);
+  function picIcon(u) {
+    if (!picOK(u)) return null;
+    if (picIcons.has(u)) return picIcons.get(u);
+    const out = new Image(), src = new Image();
+    src.onload = () => {
+      const c = document.createElement("canvas"); c.width = c.height = 96; const g = c.getContext("2d");
+      g.beginPath(); g.arc(48, 48, 46, 0, Math.PI * 2); g.closePath(); g.clip(); g.drawImage(src, 0, 0, 96, 96);
+      g.lineWidth = 4; g.strokeStyle = "rgba(255,255,255,.9)"; g.stroke();
+      out.onload = () => { mainWheel && !mainWheel.spinning && mainWheel.draw(); }; out.src = c.toDataURL("image/png");
+    };
+    src.src = u; picIcons.set(u, out); return out;
+  }
+  // a picked photo is cropped to the middle square and shrunk to 160px, about 8 KB, so it can sync with the night
+  async function avatarFromFile(file) {
+    const img = await createImageBitmap(file), side = Math.min(img.width, img.height);
+    const c = document.createElement("canvas"); c.width = c.height = 160;
+    c.getContext("2d").drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 160, 160);
+    return c.toDataURL("image/jpeg", 0.8);
+  }
   function renderSetup() {
     const n = N();
     const done = playedIds();
@@ -3957,7 +3987,7 @@ input, textarea { caret-color: var(--accent); }
         ${n.players.map((p, i) => `
           <div class="panel pcard ${p.id === activePid() ? "active" : ""}" data-pid="${p.id}">
             <div class="pcard-head">
-              <button type="button" class="avatar-btn" data-avatar="${p.id}" style="--pc:${colorOf(p, i)}" aria-label="Pick ${esc(p.name)}'s emoji and color">${p.art ? avatarHTML(p) : p.emoji || "🙂"}</button>
+              <button type="button" class="avatar-btn" data-avatar="${p.id}" style="--pc:${colorOf(p, i)}" aria-label="Pick ${esc(p.name)}'s emoji and color">${hasAvatar(p) ? avatarHTML(p) : p.emoji || "🙂"}</button>
               <input type="text" id="pname-${p.id}" data-field="name" value="${esc(p.name)}" aria-label="Player name" placeholder="Player name">
               <button class="btn small danger" type="button" data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">${removeArm === p.id ? "Sure?" : "✕"}</button>
             </div>
@@ -3968,7 +3998,9 @@ input, textarea { caret-color: var(--accent); }
               <input type="text" class="nick-input" data-field="drinkLine" value="${esc(p.drinkLine || "")}" maxlength="70" aria-label="${esc(p.name)}'s drink line" placeholder="Drink line, like: I meant to do that.">
             </details>
             ${avatarOpen === p.id ? `<div class="avatar-pick">
-              <div class="emoji-grid">${Object.entries(AVATAR_ART).map(([k, a]) => `<button type="button" data-art="${k}" aria-label="${a.label}" aria-pressed="${p.art === k}">${a.svg}</button>`).join("")}${EMOJIS.map((e) => `<button type="button" data-emoji="${e}" aria-pressed="${!p.art && p.emoji === e}">${e}</button>`).join("")}<button type="button" data-emoji="" aria-label="No emoji">✕</button></div>
+              <div class="row av-photo-row"><label class="btn small" for="avFile-${p.id}">📷 ${picOK(p.pic) ? "Change photo" : "Use a photo"}</label><input type="file" id="avFile-${p.id}" data-avfile="${p.id}" accept="image/*" hidden>
+                ${picOK(p.pic) ? `<span class="art-av photo-av big" aria-hidden="true"><img src="${p.pic}" alt=""></span><button class="btn small ghost danger" type="button" data-avdel="${p.id}">Remove photo</button>` : ""}</div>
+              <div class="emoji-grid">${Object.entries(AVATAR_ART).map(([k, a]) => `<button type="button" data-art="${k}" aria-label="${a.label}" aria-pressed="${p.art === k && !picOK(p.pic)}">${a.svg}</button>`).join("")}${EMOJIS.map((e) => `<button type="button" data-emoji="${e}" aria-pressed="${!p.art && !picOK(p.pic) && p.emoji === e}">${e}</button>`).join("")}<button type="button" data-emoji="" aria-label="No emoji">✕</button></div>
               <div class="color-row">${PCOLORS.map((c) => `<button type="button" data-pcolor="${c}" style="background:${c}" aria-label="Color ${c}" aria-pressed="${p.color === c}"></button>`).join("")}</div>
             </div>` : ""}
             <div class="eyebrow">Turn ${i + 1} · ${p.games.filter((g) => g.title.trim()).length}/${n.perPlayer} picked</div>
@@ -4025,7 +4057,13 @@ input, textarea { caret-color: var(--accent); }
     n.sample = false;
     save();
   });
-  $("#view-setup").addEventListener("change", (e) => {
+  $("#view-setup").addEventListener("change", async (e) => {
+    if (e.target.dataset.avfile) {
+      const p = playerById(e.target.dataset.avfile), f = e.target.files[0]; if (!p || !f) return;
+      try { p.pic = await avatarFromFile(f); N().sample = false; save(); renderSetup(); renderSpin(); toast(`📷 ${p.name}'s photo is set`); }
+      catch { toast("That photo couldn't be used. Try a different one."); }
+      return;
+    }
     if (e.target.id === "perPlayer") {
       const per = Math.max(1, Math.min(25, parseInt(e.target.value, 10) || 10));
       N().perPlayer = per;
@@ -4053,13 +4091,15 @@ input, textarea { caret-color: var(--accent); }
     if (card && card.dataset.pid !== activePid() && !e.target.closest("button, input")) {
       activeId = card.dataset.pid; renderSetup(); return;
     }
+    const avd = e.target.closest("[data-avdel]");
+    if (avd) { const p = playerById(avd.dataset.avdel); if (p) { p.pic = undefined; n.sample = false; save(); renderSetup(); } return; }
     const av = e.target.closest("[data-avatar]");
     if (av) { avatarOpen = avatarOpen === av.dataset.avatar ? null : av.dataset.avatar; renderSetup(); return; }
     const em = e.target.closest("[data-emoji]"), pc = e.target.closest("[data-pcolor]"), art = e.target.closest("[data-art]");
     if ((em || pc || art) && card) {
       const p = playerById(card.dataset.pid);
-      if (em) { p.emoji = em.dataset.emoji || undefined; p.art = undefined; }
-      if (art) { p.art = art.dataset.art; p.emoji = AVATAR_ART[p.art].emoji; }
+      if (em) { p.emoji = em.dataset.emoji || undefined; p.art = undefined; p.pic = undefined; }
+      if (art) { p.art = art.dataset.art; p.emoji = AVATAR_ART[p.art].emoji; p.pic = undefined; }
       if (pc) p.color = pc.dataset.pcolor;
       n.sample = false; save(); renderSetup(); return;
     }
@@ -4425,7 +4465,7 @@ input, textarea { caret-color: var(--accent); }
     const colors = skinColors();
     const idx = new Map(n.players.map((p, i) => [p.id, i]));
     const items = list.map((g, i) => {
-      const p = playerById(g.by), icon = p && p.art ? artImage(p.art) : null, e = icon ? "" : p?.emoji;
+      const p = playerById(g.by), icon = p && picOK(p.pic) ? picIcon(p.pic) : p && p.art ? artImage(p.art) : null, e = icon ? "" : p?.emoji;
       return { id: g.id, label: (e ? e + " " : "") + g.title, icon, color: colors[(i + (idx.get(g.by) || 0)) % colors.length] };
     });
     const wild = wildItems(items.length);
@@ -5617,7 +5657,7 @@ input, textarea { caret-color: var(--accent); }
         const key = p.name.trim().toLowerCase(); if (!key) return;
         const st = m[key] || (m[key] = { key, name: p.name.trim(), emoji: p.emoji, wins: 0, bestStreak: 0, maxNightShots: 0, untouchable: false, perfect: false, skinWins: new Set(), betsRight: 0, nights: 0, finales: 0, breaks: 0 });
         if (p.emoji) st.emoji = p.emoji;
-        if (p.art) st.art = p.art;
+        if (p.art) st.art = p.art; if (picOK(p.pic)) st.pic = p.pic;
         st.nights++; st.wins += t[p.id].wins; st.maxNightShots = Math.max(st.maxNightShots, t[p.id].shots);
         if (t[p.id].wins >= 3 && t[p.id].shots <= 1) st.untouchable = true;
         const played = night.rounds.filter((r) => r.gameId && (r.winner === p.id || r.drinks.some((d) => d.pid === p.id)));
@@ -6012,7 +6052,7 @@ input, textarea { caret-color: var(--accent); }
     const old = N(), oldIds = new Set(old.rounds.map((r) => r.id)), joining = Sync.joining;
     if (joining) {
       Sync.joining = false;
-      if (old.started && !old.sample && old.id !== obj.night.id) { old.ended = Date.now(); old.pending = null; S.archive.push(old); }
+      if (old.started && !old.sample && old.id !== obj.night.id) { old.ended = Date.now(); old.pending = null; dropPics(old); S.archive.push(old); }
     }
     Sync.applying = true;
     S.night = obj.night; if (obj.rules) S.houseRules = obj.rules;
@@ -6025,7 +6065,7 @@ input, textarea { caret-color: var(--accent); }
     if (joining) { toast("Joined the shared night"); closeSheet(); if (n.started) setTab("spin"); return; }
     // another phone wrapped up the night: keep it in this phone's History too, and show the recap
     if (old.id !== n.id && old.started && !S.archive.some((x) => x.id === old.id)) {
-      old.ended = old.ended || Date.now(); old.pending = null; S.archive.push(old); save();
+      old.ended = old.ended || Date.now(); old.pending = null; dropPics(old); S.archive.push(old); save();
       toast("Another phone ended the night. It's saved in History."); openSheet("recap", old); return;
     }
     // show other phones' pours here too
@@ -6290,7 +6330,7 @@ input, textarea { caret-color: var(--accent); }
     }
     if (b.id === "importNight" && incomingNight) {
       const cur = N();
-      if (cur.started && !cur.sample && cur.id !== incomingNight.id) { cur.ended = Date.now(); cur.pending = null; S.archive.push(cur); }
+      if (cur.started && !cur.sample && cur.id !== incomingNight.id) { cur.ended = Date.now(); cur.pending = null; dropPics(cur); S.archive.push(cur); }
       S.night = incomingNight; incomingNight = null; form = null;
       save(); closeSheet(); setTab("spin"); toast("Night opened on this phone");
       return;
@@ -6419,7 +6459,7 @@ input, textarea { caret-color: var(--accent); }
       night.players.forEach((p) => {
         const k = nameKey(p.name); if (!k) return;
         const pl = players[k] || (players[k] = { key: k, name: p.name.trim(), nights: 0, games: 0, wins: 0, shots: 0, perNight: {}, byConsole: {} });
-        if (p.emoji) pl.emoji = p.emoji; if (p.art) pl.art = p.art;
+        if (p.emoji) pl.emoji = p.emoji; if (p.art) pl.art = p.art; if (picOK(p.pic)) pl.pic = p.pic;
         pl.nights++; pl.shots += t[p.id].shots; pl.perNight[ni] = (pl.perNight[ni] || 0) + t[p.id].shots;
       });
       night.rounds.forEach((r) => {
@@ -6449,7 +6489,7 @@ input, textarea { caret-color: var(--accent); }
     });
     return { nights, players, ratings, h2h };
   }
-  const plName = (pl) => (pl.art && AVATAR_ART[pl.art] ? `${avatarHTML(pl)} ${esc(pl.name)}` : esc((pl.emoji ? pl.emoji + " " : "") + pl.name));
+  const plName = (pl) => (hasAvatar(pl) ? `${avatarHTML(pl)} ${esc(pl.name)}` : esc((pl.emoji ? pl.emoji + " " : "") + pl.name));
   const plText = (pl) => (pl.emoji ? pl.emoji + " " : "") + pl.name;
 
   // Tonight: the current night on its own, so the table can see who's winning right now
@@ -6731,11 +6771,12 @@ input, textarea { caret-color: var(--accent); }
     old.ended = Date.now(); old.pending = null;
     S.archive.push(old);
     const per = old.perPlayer;
-    const crew = (p, titles) => Object.assign(mkPlayer(p.name, titles, Math.max(per, titles.length)), { emoji: p.emoji, color: p.color, art: p.art, nicks: p.nicks, glass: p.glass, winLine: p.winLine, drinkLine: p.drinkLine });
+    const crew = (p, titles) => Object.assign(mkPlayer(p.name, titles, Math.max(per, titles.length)), { emoji: p.emoji, color: p.color, art: p.art, pic: p.pic, nicks: p.nicks, glass: p.glass, winLine: p.winLine, drinkLine: p.drinkLine });
     const players = mode === "same" ? old.players.map((p) => crew(p, p.games.map((g) => g.title)))
       : mode === "keep" ? old.players.map((p) => crew(p, []))
       : [mkPlayer("Player 1", [], per), mkPlayer("Player 2", [], per)];
     S.night = newNight(players); S.night.perPlayer = per; form = null;
+    dropPics(old);
     if (mode === "same") {
       // same lineup, fresh wheel: every game is back on, shots and turns start over
       S.night.pool = old.pool; S.night.started = Date.now();
