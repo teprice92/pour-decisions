@@ -44,7 +44,9 @@ The complete lists and player counts come from the [No-Intro](https://no-intro.o
 - **Avatars and colors**: tap a player's circle in the Lineup to give them an emoji and a color. There's also a custom drawn husky avatar (black and white fur, blue eyes), which shows on the wheel next to that player's games.
 - **TV mode**: a big-screen layout with the wheel and a live shot board. Use it on a laptop hooked to the TV, or mirror your phone.
 - **Share the app**: **📤 Share** in the header (also in History when you're using the installed app) opens a card in your current theme with a QR code friends can scan across the table, a **Send to friends** button for your phone's share sheet, and **Copy link**. The invite message changes with the theme. It always links to the website, even from the installed app.
-- **Live sync (several phones, one night)**: tap **📡 Sync** in the header, then **Start a shared night**, and send the code or invite link to the others. Phones that join see the same lineup, wheel, rounds, shots, lineups and house rules, and when someone records a game every phone shows the pour. Updates go through a free public relay and are encrypted with the code, so the relay can't read them. Photos, settings, themes and what's playing stay on each phone. If two phones change something at the same moment, the last change wins, so let one person record each game. Phones reconnect by themselves, and when one phone ends the night the others save it to History too. With **Share past nights too** on (the default), the phones also merge their whole History, so Stats and past recaps match on both; deleting a night removes it on both. Untick it on a phone to keep its History to itself. With **Share music links too** on (also the default), each theme's Spotify and YouTube links get merged between the phones. Player nicknames (Lineup tab) are part of the night, so they sync too, and the announcer sometimes calls players by one of them.
+- **Live sync (several phones, one night)**: tap **📡 Sync** in the header, then **Start a shared night**, and send the code or invite link to the others. Phones that join see the same lineup, wheel, rounds, shots, lineups and house rules, and when someone records a game every phone shows the pour. Updates go through a free public relay and are encrypted with the code, so the relay can't read them. Photos, settings, themes and what's playing stay on each phone. Anyone can record: changes made at the same moment are combined, and rounds added while a phone was offline join in when it's back. If two phones change the very same thing, the later one counts, and the same wheel game recorded twice counts once. Phones reconnect by themselves, and when one phone ends the night the others save it to History too. With **Share past nights too** on (the default), the phones also merge their whole History, so Stats and past recaps match on both; deleting a night removes it on both. Untick it on a phone to keep its History to itself. With **Share music links too** on (also the default), each theme's Spotify and YouTube links get merged between the phones. Player nicknames (Lineup tab) are part of the night, so they sync too, and the announcer sometimes calls players by one of them.
+- **Sit out**: someone leaving early, arriving late or taking a break? Tap **Sit out** on their card (Lineup or Shots). They're skipped for turns and drinks and their games leave the wheel, but their wins and shots stay. **Back in** returns them any time. Removing a player instead also removes their record for the night.
+- **Screen stays on**: during a night the screen doesn't lock, until nobody has touched the phone for 10 minutes. TV mode keeps it on the whole time. Turn it off in Settings.
 - **Take shots off**: each player's card on the Shots tab has **−¼ −½ −1** buttons under the penalty buttons. They take shots off right away, with no pour, and show up as "Shots taken off" in tonight's rounds. Totals can go below zero, for example to bank a shot.
 - **Undo a shot**: on the Shots tab, **↩ Undo shot** on a player's card takes back their most recent shot (tap again to confirm). It works for games, penalties and wild slices.
 - **End the night**: **🏁 End night** in the header (or **🏁 End the night** on the Shots tab) saves tonight to History, shows the recap, and starts the next night with the same games and players, the same crew, or a new crew.
@@ -108,7 +110,7 @@ Tap **♪ Music** in the header to turn on background music. Each theme has its 
 
 ## Saving
 
-Everything is saved automatically in the browser you use (localStorage). Use **History → Backup** to copy or download a backup and restore it on another device.
+Everything is saved automatically in the browser you use (localStorage). Use **History → Backup** to copy or download a backup and restore it on another device. A backup holds every night, your tags, themes, mini-game lists and music links. On a phone with no nights of its own, it also brings your house rules and game settings. Photos and the ElevenLabs key stay on the phone. If a phone runs out of storage, the app warns you instead of losing the night quietly.
 
 ## Install on your phone
 
@@ -122,3 +124,13 @@ When you're online, the app always loads the newest version from the site. Offli
 On iPhone, the home screen app keeps its own saved data, separate from Safari. To bring nights you tracked in Safari over to the app, use **History → Backup → Copy backup** in Safari, then **Restore** in the app.
 
 When you change the list of app files (new icons and so on), bump `VERSION` in `sw.js`. When you rebuild `catalog/*.json`, bump `CATALOG_REV` in both `index.html` and `sw.js` so phones fetch the new lists instead of a saved copy. Changes to `index.html` don't need a bump.
+
+## Tests
+
+The app needs no build step, but there are browser tests in `tests/` (Node 20 or newer):
+
+```
+cd tests && npm install && npm run setup && npm test
+```
+
+They cover recording and scoring, sitting out, links and backups, every tab on phone and desktop, offline use, and live sync between two phones through a relay that runs on your computer. `npm run fuzz` has three synced phones do random things at once and checks they end up the same. Set `PD_CHROME` to use a Chromium you already have.
