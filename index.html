@@ -2082,6 +2082,41 @@ input, textarea { caret-color: var(--accent); }
   .board-tools .row > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 
+/* ---------- Spin tab on phones, sitting out, dialogs ---------- */
+.spin-bar { display: none; }
+.pool-opts { margin-top: 12px; }
+.pool-opts > summary { display: flex; justify-content: center; align-items: center; gap: 10px; cursor: pointer; min-height: 36px; font-weight: 700; font-size: .9rem; list-style: none; }
+.pool-opts > summary::-webkit-details-marker { display: none; }
+.pool-opts > summary > span:first-child::after { content: " ▾"; color: var(--muted); }
+.pool-opts[open] > summary > span:first-child::after { content: " ▴"; }
+.pool-opts > .row { justify-content: center; padding-top: 6px; }
+.chip.sat { opacity: .55; border-style: dashed; }
+.pcard.sat .games-list, .scard.sat .glass-big, .scard.sat .minis { opacity: .45; }
+.crown.sat-tag { background: var(--panel-2); color: var(--muted); border: 1px dashed var(--line); }
+.overlay { overscroll-behavior: contain; }
+html.has-dialog { overflow: hidden; }
+.modal:focus { outline: none; }
+.pcard-head .btn { flex: none; white-space: nowrap; }
+@media (max-width: 679px) {
+  /* logo, name and theme picker share one row */
+  .brand { flex: 1 1 0; }
+  .brand > div { min-width: 0; }
+  .brand-name { overflow-wrap: anywhere; line-height: 1.1; }
+  .spin-bar:not(:empty) { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .spin-bar > div { min-width: 0; }
+  .spin-bar .who { font-family: var(--font-display); font-size: 1.5rem; line-height: 1.1; text-transform: var(--display-case); letter-spacing: var(--display-track); font-weight: var(--display-weight); color: var(--accent); overflow-wrap: anywhere; }
+  .spin-bar .btn { flex: none; max-width: 60%; min-height: 52px; padding: 12px 22px; }
+  .wheel-panel { padding: 16px; }
+  /* the bar above the wheel already says whose turn it is */
+  .up-next.idle > .eyebrow, .up-next.idle > .who, .up-next.idle #spinBtn { display: none; }
+  /* a game is up: its card comes first, then the lineup, then the wheel */
+  .spin-layout.result > .stack { order: -1; }
+  .spin-layout.result #spinSide > .up-next { order: 1; }
+  .record-actions { position: sticky; bottom: calc(68px + env(safe-area-inset-bottom, 0px)); z-index: 5; margin: 0 -20px -20px; padding: 10px 20px 14px; background: linear-gradient(var(--panel), var(--panel)), var(--bg); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); flex-wrap: nowrap; }
+  .record-actions .btn { min-width: 0; }
+  .record-actions #recordBtn { flex: 1 0 auto; }
+}
+
 /* ---------- Stats & Games polish ---------- */
 .meta-line { color: var(--muted); font-weight: 700; font-size: .9rem; }
 /* number strip instead of a grid of boxed tiles; zeros step back so the real numbers lead */
@@ -2170,13 +2205,14 @@ input, textarea { caret-color: var(--accent); }
 
   <section class="view" id="view-spin" hidden>
     <div class="spin-layout">
-      <div class="panel">
+      <div class="panel wheel-panel">
+        <div class="spin-bar" id="spinBar"></div>
         <div class="wheel-box" id="mainWheelBox">
           <div class="pointer" id="mainPointer"><svg viewBox="0 0 34 44"><path d="M17 42 L3 6 Q17 -2 31 6 Z" fill="var(--accent)" stroke="var(--fg)" stroke-width="2.5" stroke-linejoin="round"/></svg></div>
           <canvas id="mainWheel"></canvas>
           <button class="hub" id="hubSpin" type="button" aria-label="Spin the wheel">Spin</button>
         </div>
-        <div class="row" style="justify-content:center;margin-top:12px" id="poolCtl"></div>
+        <div id="poolCtl"></div>
       </div>
       <div class="stack">
         <div class="stack" id="spinSide"></div>
@@ -2630,10 +2666,65 @@ input, textarea { caret-color: var(--accent); }
     } catch { return null; }
   }
   let S = load() || fresh();
+  let saveFailed = false;
   function save() {
-    try { localStorage.setItem(STORE, JSON.stringify(S)); } catch { /* storage blocked: keep running in memory */ }
+    try { localStorage.setItem(STORE, JSON.stringify(S)); saveFailed = false; }
+    catch { // storage full or blocked: keep running in memory, but say so once
+      if (!saveFailed) setTimeout(() => toast("⚠️ This phone couldn't save. Its storage is full or blocked, so download a backup from History before closing.", 7000), 0);
+      saveFailed = true;
+    }
     if (S.sync && window.pdSyncReady) syncQueue(); // the sync module loads after the first saves
   }
+
+  // Nights and rules that come from outside this phone (links, live sync, backups) go through cleanNight before they
+  // are used. Ids, colors, emoji and numbers are put into the page as they are, so anything unexpected in them is
+  // dropped here. Free text stays as written and is escaped where it's shown. Unknown fields are kept, so a phone on
+  // an older version doesn't strip what a newer one added.
+  const ID_KEYS = new Set(["id", "pid", "gameId", "spunBy", "by", "winner", "pick", "a", "b", "champion", "rid", "skin", "console", "k", "mode", "art", "glass", "pool", "spinMode", "picSrc", "grudge", "broke"]);
+  const NUM_KEYS = new Set(["amt", "amount", "ts", "created", "started", "ended", "edited", "turn", "dir", "perPlayer", "stake", "min", "max", "result"]);
+  const TEXT_KEYS = new Set(["name", "title", "note", "sub", "nicks", "winLine", "drinkLine", "text", "game"]);
+  function cleanVal(v, k) {
+    if (v == null) return v;
+    if (Array.isArray(v)) return v.map((x) => cleanVal(x, k)).filter((x) => x !== undefined);
+    if (typeof v === "object") {
+      const out = {};
+      Object.keys(v).forEach((key) => {
+        if (key === "__proto__" || key === "constructor" || key === "prototype" || /[<>"'&]/.test(key)) return;
+        const x = cleanVal(v[key], key); if (x !== undefined) out[key] = x;
+      });
+      return out;
+    }
+    if (ID_KEYS.has(k)) return typeof v === "string" && /^[\w-]{0,64}$/.test(v) ? v : undefined;
+    if (NUM_KEYS.has(k)) return Number.isFinite(v) ? v : undefined;
+    if (TEXT_KEYS.has(k)) return String(v).slice(0, 300);
+    if (k === "emoji") return typeof v === "string" && v.length <= 16 && !/[<>"'&]/.test(v) ? v : undefined;
+    if (k === "color") return typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v) ? v : undefined;
+    if (k === "pic") return picOK(v) ? v : undefined;
+    return typeof v === "string" ? v.slice(0, 2000) : v;
+  }
+  function cleanNight(raw) {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.players) || !Array.isArray(raw.rounds)) return null;
+    const n = cleanVal(raw), obj = (x) => x && typeof x === "object" && !Array.isArray(x), list = (x) => (Array.isArray(x) ? x.filter(obj) : []);
+    n.id = n.id || uid(); n.created = n.created || Date.now(); n.turn = Math.max(0, Math.floor(n.turn || 0)); n.perPlayer = n.perPlayer || 10;
+    n.players = list(n.players).filter((p) => p.id);
+    n.players.forEach((p) => { p.name = p.name || ""; p.games = list(p.games).filter((g) => g.id); p.games.forEach((g) => (g.title = g.title || "")); });
+    n.rounds = list(n.rounds);
+    n.rounds.forEach((r) => {
+      r.id = r.id || uid(); r.ts = r.ts || n.created; r.winner = r.winner || null;
+      r.drinks = list(r.drinks).filter((d) => d.pid && Number.isFinite(d.amt)); if (r.bets) r.bets = list(r.bets);
+    });
+    ["extras", "queue", "rolls", "paused"].forEach((k) => { if (n[k] != null) n[k] = list(n[k]); });
+    if (n.extras) n.extras = n.extras.filter((g) => g.id && g.title);
+    if (n.queue) n.queue = n.queue.filter((q) => q.gameId);
+    if (n.paused) n.paused = n.paused.filter((x) => obj(x.pending) && x.pending.gameId);
+    if (!obj(n.pending) || !n.pending.gameId) n.pending = null;
+    if ("wild" in n && (!obj(n.wild) || !["double", "everyone", "picks", "reverse", "waterfall"].includes(n.wild.k))) n.wild = null;
+    if ("nextMod" in n && !obj(n.nextMod)) n.nextMod = null;
+    if (n.nextMod && n.nextMod.grudge && !(Array.isArray(n.nextMod.grudge) && n.nextMod.grudge.length === 2)) delete n.nextMod.grudge;
+    if (n.finale && !(obj(n.finale) && Array.isArray(n.finale.rounds) && n.finale.rounds.length && n.finale.rounds.every((rd) => Array.isArray(rd) && rd.length && rd.every(obj)))) n.finale = null;
+    return n;
+  }
+  const cleanRules = (l) => (Array.isArray(l) ? cleanVal(l).filter((r) => r && r.id && typeof r.text === "string" && Number.isFinite(r.amt)).slice(0, 12) : null);
 
   // ---------- Derived data ----------
   const N = () => S.night;
@@ -2641,9 +2732,18 @@ input, textarea { caret-color: var(--accent); }
   const allGames = (night = N()) => night.players.flatMap((p) => p.games.filter((g) => g.title.trim()).map((g) => ({ id: g.id, title: g.title.trim(), by: p.id, console: g.console })));
   // only games that came off the wheel are crossed off; logged games never touch it
   const playedIds = (night = N()) => new Set(night.rounds.filter((r) => r.gameId && !r.injected).map((r) => r.gameId));
-  const remaining = (night = N()) => { const done = playedIds(night); return allGames(night).filter((g) => !done.has(g.id)); };
+  // someone sitting out (p.out) keeps their record, but isn't dealt turns or drinks, and their games leave the wheel
+  const inPlay = (night = N()) => night.players.filter((p) => !p.out);
+  const remaining = (night = N()) => { const done = playedIds(night), out = new Set(night.players.filter((p) => p.out).map((p) => p.id)); return allGames(night).filter((g) => !done.has(g.id) && !out.has(g.by)); };
   const gameById = (id, night = N()) => allGames(night).find((g) => g.id === id) || (night.extras || []).find((g) => g.id === id);
-  const spinner = () => N().players.length ? N().players[N().turn % N().players.length] : null;
+  // whose turn it is: n.turn, or the next person along (in the current direction) if that player is sitting out
+  function turnIndex(n = N()) {
+    const len = n.players.length; if (!len) return 0;
+    const at = n.turn % len, dir = n.dir || 1;
+    for (let k = 0; k < len; k++) { const i = (((at + k * dir) % len) + len) % len; if (!n.players[i].out) return i; }
+    return at;
+  }
+  const spinner = () => N().players[turnIndex()] || null;
   // name with the player's emoji, for display
   const pname = (p) => (p ? (p.emoji ? p.emoji + " " : "") + p.name : "?");
   const pnameById = (id, night = N()) => pname(playerById(id, night));
@@ -2653,7 +2753,9 @@ input, textarea { caret-color: var(--accent); }
   // turns go around the table; a Reverse wild slice flips the direction
   function advanceTurn(n, step = 1) {
     const len = n.players.length; if (!len) return;
-    n.turn = (((n.turn + step * (n.dir || 1)) % len) + len) % len;
+    let i = turnIndex(n);
+    for (let k = 0; k < len; k++) { i = (((i + step * (n.dir || 1)) % len) + len) % len; if (!n.players[i].out) break; }
+    n.turn = i;
   }
   // current win streak for each player: consecutive most recent games won
   function streaks(night = N(), rounds = night.rounds) {
@@ -2674,7 +2776,7 @@ input, textarea { caret-color: var(--accent); }
     let best = null;
     Object.entries(h).forEach(([k, w]) => {
       const [a, b] = k.split("|"); const l = h[b + "|" + a] || 0;
-      if (w >= 3 && w - l >= 2 && playerById(a, night) && playerById(b, night) && (!best || w - l > best.w - best.l)) best = { a, b, w, l };
+      if (w >= 3 && w - l >= 2 && [a, b].every((id) => { const p = playerById(id, night); return p && !p.out; }) && (!best || w - l > best.w - best.l)) best = { a, b, w, l };
     });
     return best;
   }
@@ -3231,6 +3333,7 @@ input, textarea { caret-color: var(--accent); }
         <button class="btn" type="button" id="confettiBtn" aria-pressed="${S.confetti !== false}">${S.confetti !== false ? "🎉 Confetti on" : "🎉 Confetti off"}</button>
         <button class="btn" type="button" id="animArtBtn" aria-pressed="${S.animArt !== false}">${S.animArt !== false ? "🌌 Moving backgrounds on" : "🌌 Moving backgrounds off"}</button>
         ${"DeviceOrientationEvent" in window ? `<button class="btn" type="button" id="tiltBtn" aria-pressed="${S.tilt !== false}">${S.tilt !== false ? "📱 Tilt the drinks on" : "📱 Tilt the drinks off"}</button>` : ""}
+        ${Awake.can ? `<button class="btn" type="button" id="awakeBtn" aria-pressed="${S.keepAwake !== false}">${S.keepAwake !== false ? "🔆 Screen stays on" : "🔆 Screen can sleep"}</button>` : ""}
         <button class="btn" type="button" id="prevOnBtn" aria-pressed="${S.prevOn !== false}">${S.prevOn !== false ? "📺 \"Previously on\" on" : "📺 \"Previously on\" off"}</button>
       </div>
       ${canSpeak ? `<div class="row" style="align-items:flex-end">
@@ -3664,9 +3767,9 @@ input, textarea { caret-color: var(--accent); }
 
   // ---------- Toast ----------
   let toastT;
-  function toast(msg) {
+  function toast(msg, ms = 2600) {
     const t = $("#toast"); t.textContent = msg; t.hidden = false;
-    clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600);
+    clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), ms);
   }
 
 
@@ -3763,7 +3866,8 @@ input, textarea { caret-color: var(--accent); }
     if (!el) { el = document.createElement("style"); el.id = "customSkinCss"; document.head.appendChild(el); }
     const all = [...S.customThemes.filter((t) => !draft || t.id !== draft.id), ...(draft ? [draft] : [])];
     el.textContent = all.map(themeCSS).join("\n");
-    if (all.some((t) => t.pic === "upload")) setTimeout(() => customPicCSS(all).catch(() => {}), 0); // after the photo store has loaded else { const pc = $("#customPicCss"); if (pc) pc.textContent = ""; }
+    if (all.some((t) => t.pic === "upload")) setTimeout(() => customPicCSS(all).catch(() => {}), 0); // after the photo store has loaded
+    else { const pc = $("#customPicCss"); if (pc) pc.textContent = ""; }
     if (!SKINS[S.skin]) S.skin = "xbox";
   }
   registerCustomThemes();
@@ -3949,7 +4053,11 @@ input, textarea { caret-color: var(--accent); }
     });
     renderAll();
   }
-  $$(".tab").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+  // a tab opens at its top; tapping the one you're on scrolls back up
+  $$(".tab").forEach((b) => b.addEventListener("click", () => {
+    const again = S.tab === b.dataset.tab; if (!again) setTab(b.dataset.tab);
+    window.scrollTo({ top: 0, behavior: again && !reduceMotion ? "smooth" : "auto" });
+  }));
   // On phones the tabs are a fixed bottom bar. Inside the sticky header, a fixed element gets
   // re-placed on every scroll frame (Safari especially), so it lives directly in <body> there.
   {
@@ -4136,10 +4244,11 @@ input, textarea { caret-color: var(--accent); }
       ${libraryPanelHTML()}
       <div class="players-grid">
         ${n.players.map((p, i) => `
-          <div class="panel pcard ${p.id === activePid() ? "active" : ""}" data-pid="${p.id}">
+          <div class="panel pcard ${p.id === activePid() ? "active" : ""} ${p.out ? "sat" : ""}" data-pid="${p.id}">
             <div class="pcard-head">
               <button type="button" class="avatar-btn" data-avatar="${p.id}" style="--pc:${colorOf(p, i)}" aria-label="Pick ${esc(p.name)}'s emoji and color">${hasAvatar(p) ? avatarHTML(p) : p.emoji || "🙂"}</button>
               <input type="text" id="pname-${p.id}" data-field="name" value="${esc(p.name)}" aria-label="Player name" placeholder="Player name">
+              ${n.started ? `<button class="btn small ghost" type="button" data-sit="${p.id}" aria-pressed="${!!p.out}" aria-label="${p.out ? `Bring ${esc(p.name)} back in` : `${esc(p.name)} sits out`}">${p.out ? "Back in" : "Sit out"}</button>` : ""}
               <button class="btn small danger" type="button" data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">${removeArm === p.id ? "Sure?" : "✕"}</button>
             </div>
             <input type="text" class="nick-input" data-field="nicks" value="${esc(p.nicks || "")}" maxlength="120" aria-label="${esc(p.name)}'s nicknames" placeholder="Nicknames, comma separated" title="The announcer sometimes calls this player by one of these">
@@ -4154,7 +4263,7 @@ input, textarea { caret-color: var(--accent); }
               <div class="emoji-grid">${Object.entries(AVATAR_ART).map(([k, a]) => `<button type="button" data-art="${k}" aria-label="${a.label}" aria-pressed="${p.art === k && !picOK(p.pic)}">${a.svg}</button>`).join("")}${EMOJIS.map((e) => `<button type="button" data-emoji="${e}" aria-pressed="${!p.art && !picOK(p.pic) && p.emoji === e}">${e}</button>`).join("")}<button type="button" data-emoji="" aria-label="No emoji">✕</button></div>
               <div class="color-row">${PCOLORS.map((c) => `<button type="button" data-pcolor="${c}" style="background:${c}" aria-label="Color ${c}" aria-pressed="${p.color === c}"></button>`).join("")}</div>
             </div>` : ""}
-            <div class="eyebrow">Turn ${i + 1} · ${p.games.filter((g) => g.title.trim()).length}/${n.perPlayer} picked</div>
+            <div class="eyebrow">${p.out ? "💤 Sitting out" : `Turn ${i + 1}`} · ${p.games.filter((g) => g.title.trim()).length}/${n.perPlayer} picked</div>
             <ol class="games-list">
               ${p.games.map((g) => `<li class="${done.has(g.id) ? "played" : ""}"><input type="text" id="g-${g.id}" data-gid="${g.id}" value="${esc(g.title)}" placeholder="Pick a game" aria-label="Game pick" list="gameLib" autocomplete="off"></li>`).join("")}
             </ol>
@@ -4162,6 +4271,19 @@ input, textarea { caret-color: var(--accent); }
       </div>
       <datalist id="gameLib">${gameLibrary().map((g) => `<option value="${esc(g.title)}"></option>`).join("")}</datalist>
       <div class="muted" style="text-align:center">${count} games in the pot · ${n.players.length} players</div>`;
+  }
+  // someone leaves early, arrives late or takes a break: they keep their wins and shots and can come back any time
+  function toggleOut(pid) {
+    const n = N(), p = playerById(pid); if (!p) return;
+    if (!p.out && inPlay(n).length <= 1) return toast("Somebody has to keep playing");
+    if (p.out) delete p.out;
+    else {
+      const up = spinner(); p.out = true;
+      if (up !== p) n.turn = n.players.indexOf(up); else n.turn = turnIndex(n);
+      if (n.nextMod?.grudge?.includes(pid)) delete n.nextMod.grudge;
+      if (n.queue && !n.queueOn && !n.reorder) n.queue = n.queue.filter((x) => x.spunBy !== pid);
+    }
+    save(); renderAll(); toast(p.out ? `${pname(p)} is sitting out. Their games are off the wheel until they're back.` : `${pname(p)} is back in`, 3600);
   }
   let removeArm = null, activeId = null, libQuery = "";
   const activePid = () => (playerById(activeId) ? activeId : N().players[0]?.id);
@@ -4232,7 +4354,7 @@ input, textarea { caret-color: var(--accent); }
     $$("#view-setup [data-pid]").forEach((card) => {
       const p = playerById(card.dataset.pid); if (!p) return;
       const i = N().players.indexOf(p);
-      card.querySelector(".eyebrow:not(.p-extras-head)").textContent = `Turn ${i + 1} · ${p.games.filter((g) => g.title.trim()).length}/${N().perPlayer} picked`;
+      card.querySelector(".eyebrow:not(.p-extras-head)").textContent = `${p.out ? "💤 Sitting out" : `Turn ${i + 1}`} · ${p.games.filter((g) => g.title.trim()).length}/${N().perPlayer} picked`;
     });
   }
   $("#view-setup").addEventListener("click", (e) => {
@@ -4271,6 +4393,7 @@ input, textarea { caret-color: var(--accent); }
       save(); renderSetup(); toast("Removed from the library");
       return;
     }
+    if (e.target.closest("[data-sit]")) { toggleOut(e.target.closest("[data-sit]").dataset.sit); return; }
     if (e.target.closest("#addPlayer")) {
       n.players.push(mkPlayer("Player " + (n.players.length + 1), [], n.perPlayer));
       n.sample = false; save(); renderSetup();
@@ -4286,7 +4409,13 @@ input, textarea { caret-color: var(--accent); }
       n.sample = false; n.rounds = []; n.turn = 0; save(); renderSetup();
     } else if (e.target.closest("[data-remove]")) {
       const id = e.target.closest("[data-remove]").dataset.remove;
-      if (removeArm !== id) { removeArm = id; renderSetup(); setTimeout(() => { if (removeArm === id) { removeArm = null; renderSetup(); } }, 3000); return; }
+      if (removeArm !== id) {
+        // the label changes in place: a re-render here (or when it times out) would close the keyboard on whoever is typing
+        const label = () => $$("#view-setup [data-remove]").forEach((x) => (x.textContent = x.dataset.remove === removeArm ? "Sure?" : "✕"));
+        removeArm = id; label();
+        if (n.rounds.some((r) => r.winner === id || r.drinks.some((d) => d.pid === id))) toast(`Removing ${playerById(id)?.name || "them"} also loses their wins and shots tonight. "Sit out" keeps them.`, 5000);
+        setTimeout(() => { if (removeArm === id) { removeArm = null; label(); } }, 5000); return;
+      }
       removeArm = null;
       const cur = spinner();
       n.players = n.players.filter((p) => p.id !== id);
@@ -4530,6 +4659,7 @@ input, textarea { caret-color: var(--accent); }
   }
   let mainWheel = makeMainWheel();
   let form = null; // record-result form state while a game is pending
+  let poolOpen = !matchMedia("(max-width: 679px)").matches; // wheel options start folded on phones
   let pickOpen = false; // the "Pick a game" list under the spin button
 
   // games that are "on deck" (pending or paused) aren't offered again
@@ -4547,10 +4677,10 @@ input, textarea { caret-color: var(--accent); }
   }
   function queueHTML(n) {
     const q = n.queue || []; if (!q.length) return "";
-    const all = q.length >= n.players.length;
+    const all = q.length >= inPlay(n).length;
     return `<div class="panel stack round-queue">
       <div class="row" style="justify-content:space-between"><h3>${n.queueOn ? "Up next this round" : n.reorder ? "This round's order" : "This round's games"}</h3>
-        <span class="muted num">${n.queueOn ? `${q.length} to go` : n.reorder ? `${q.length} left` : `${q.length} of ${n.players.length} spun`}</span></div>
+        <span class="muted num">${n.queueOn ? `${q.length} to go` : n.reorder ? `${q.length} left` : `${q.length} of ${inPlay(n).length} spun`}</span></div>
       <ol class="rq-list">${q.map((x, i) => { const g = gameById(x.gameId); return `<li>
         <span class="rq-n num">${i + 1}</span>
         <span class="rq-t"><b>${esc(g?.title || "?")}</b><br><span class="muted">spun by ${pnameHTML(playerById(x.spunBy))}${playerById(x.by) ? ` · ${esc(playerById(x.by).name)}'s pick` : ""}</span></span>
@@ -4641,7 +4771,8 @@ input, textarea { caret-color: var(--accent); }
     if (!n.started) {
       $("#spinSide").innerHTML = `<div class="panel empty"><h3>The wheel is waiting</h3><div>Fill in the lineup, then start the night.</div><button class="btn primary" type="button" data-go="setup">Go to the lineup</button></div>`;
       $("#roundLog").innerHTML = "";
-      $("#poolCtl").innerHTML = "";
+      $("#poolCtl").innerHTML = ""; $("#spinBar").innerHTML = "";
+      $(".spin-layout").classList.remove("result");
       $("#hubSpin").disabled = true;
       refreshWheel();
       return;
@@ -4651,9 +4782,13 @@ input, textarea { caret-color: var(--accent); }
     const pend = n.pending && gameById(n.pending.gameId);
     const injected = !!(n.pending && n.pending.injected);
     const st = streaks(), riv = rivalry();
-    const lineupFull = !n.queueOn && (!!n.reorder || (roundMode(n) && (n.queue || []).length >= n.players.length));
+    const lineupFull = !n.queueOn && (!!n.reorder || (roundMode(n) && (n.queue || []).length >= inPlay(n).length));
     $("#hubSpin").disabled = !!pend || !!n.wild || !list.length || mainWheel.spinning || lineupFull || !!n.queueOn;
-    $("#poolCtl").innerHTML = `
+    const canSpin = !pend && !n.wild && !lineupFull && !n.queueOn;
+    $(".spin-layout").classList.toggle("result", !!pend || !!n.wild);
+    $("#spinBar").innerHTML = canSpin ? `<div><div class="eyebrow">Up to spin</div><div class="who">${pnameHTML(sp)}</div></div>
+      <button class="btn big primary" type="button" data-spin ${!list.length || mainWheel.spinning ? "disabled" : ""}>${esc(SKINS[S.skin].spin)}</button>` : "";
+    $("#poolCtl").innerHTML = `<details class="pool-opts" ${poolOpen ? "open" : ""}><summary><span>Wheel options</span><span class="muted num">${remaining().length} games left</span></summary><div class="row">
       <div class="seg" role="group" aria-label="Wheel style"><button type="button" data-wstyle="big" aria-pressed="${wheelStyle() === "big"}">Big wheel</button><button type="button" data-wstyle="classic" aria-pressed="${wheelStyle() === "classic"}">Round wheel</button></div>
       <div class="seg" role="group" aria-label="Spin mode"><button type="button" data-smode="one" aria-pressed="${!roundMode(n)}">One at a time</button><button type="button" data-smode="round" aria-pressed="${roundMode(n)}">Everyone spins first</button></div>
       <div class="seg" role="group" aria-label="What goes on the wheel">
@@ -4661,27 +4796,28 @@ input, textarea { caret-color: var(--accent); }
         <button type="button" data-pool="own" aria-pressed="${n.pool === "own"}">Spinner's games only</button>
       </div>
       <span class="muted num">${remaining().length} of ${allGames().length} left</span>
-      <span class="muted" style="flex-basis:100%;text-align:center;font-size:.85rem">${(S.wildSlices ?? 2) && enabledWilds().length ? `★ ${Math.min(S.wildSlices ?? 2, enabledWilds().length)} wild slice${Math.min(S.wildSlices ?? 2, enabledWilds().length) === 1 ? "" : "s"} each round, drawn from: ${enabledWilds().map((k) => WILDS[k].label.replace("!", "")).join(", ")}.` : "★ Wild slices are off."} <button class="btn small ghost" type="button" id="editWilds">Change</button></span>`;
+      <span class="muted" style="flex-basis:100%;text-align:center;font-size:.85rem">${(S.wildSlices ?? 2) && enabledWilds().length ? `★ ${Math.min(S.wildSlices ?? 2, enabledWilds().length)} wild slice${Math.min(S.wildSlices ?? 2, enabledWilds().length) === 1 ? "" : "s"} each round, drawn from: ${enabledWilds().map((k) => WILDS[k].label.replace("!", "")).join(", ")}.` : "★ Wild slices are off."} <button class="btn small ghost" type="button" id="editWilds">Change</button></span></div></details>`;
 
     let side = `
-      <div class="panel up-next">
+      <div class="panel up-next ${canSpin ? "idle" : ""}">
         <div class="eyebrow">${injected ? "Called in · no spin needed" : pend ? (n.pending.queued ? "This round's lineup · spun by" : "Spun by") : "Up to spin"} · ${roundMode(n) || n.queueOn ? "game" : "round"} ${n.rounds.filter((r) => r.gameId).length + 1}</div>
         <div class="who">${injected ? "Called shot" : pnameHTML(pend ? playerById(n.pending.spunBy) : sp)}</div>
         <div class="order">${n.players.map((p, i) => {
-          const now = i === n.turn % n.players.length, inner = `${pnameHTML(p)}${st[p.id] >= 3 ? " 🔥" + st[p.id] : ""}`;
+          if (p.out) return `<span class="chip sat" title="Sitting out">${pnameHTML(p)} 💤</span>`;
+          const now = i === turnIndex(n), inner = `${pnameHTML(p)}${st[p.id] >= 3 ? " 🔥" + st[p.id] : ""}`;
           return pend || n.wild ? `<span class="chip ${now ? "now" : ""}">${inner}</span>`
             : `<button type="button" class="chip ${now ? "now" : ""}" data-turn="${i}" aria-pressed="${now}" aria-label="${esc(p.name)} spins next">${inner}</button>`;
         }).join("")}${(n.dir || 1) < 0 ? `<span class="chip">↺ reversed</span>` : ""}</div>
-        ${!pend && !n.wild && !lineupFull && !n.queueOn && n.players.length > 1 ? `<div class="muted" style="font-size:.82rem">Tap a name to let them spin next${roundMode(n) ? "" : ", so any player's game can go first"}.</div>` : ""}
+        ${!pend && !n.wild && !lineupFull && !n.queueOn && inPlay(n).length > 1 ? `<div class="muted" style="font-size:.82rem">Tap a name to let them spin next${roundMode(n) ? "" : ", so any player's game can go first"}.</div>` : ""}
         ${n.reorder && !n.queueOn && !pend && !n.wild ? `<div class="note">↕ Changing this round's order. Move the games below, then carry on.</div>` : ""}
-        ${roundMode(n) && !n.reorder && !n.queueOn && !pend && !n.wild ? `<div class="note">🔄 Everyone spins first. ${lineupFull ? "Everyone has spun, so set the order below." : `Each spin goes into this round's lineup (${(n.queue || []).length} of ${n.players.length} so far). Then you choose the order to play them in.`}</div>` : ""}
+        ${roundMode(n) && !n.reorder && !n.queueOn && !pend && !n.wild ? `<div class="note">🔄 Everyone spins first. ${lineupFull ? "Everyone has spun, so set the order below." : `Each spin goes into this round's lineup (${(n.queue || []).length} of ${inPlay(n).length} so far). Then you choose the order to play them in.`}</div>` : ""}
         ${n.nextMod?.double ? `<div class="note">★ Double or nothing: the next game's shots are doubled.</div>` : ""}
         ${n.nextMod?.grudge ? `<div class="note">⚔️ Next game is a grudge match: <b>${esc(pnameById(n.nextMod.grudge[0]))}</b> vs <b>${esc(pnameById(n.nextMod.grudge[1]))}</b>. Loser drinks double. <button class="btn small ghost" type="button" id="cancelGrudge">Cancel</button></div>` : ""}
         ${!pend && !n.wild && riv && !n.nextMod?.grudge ? `<div class="note">⚔️ Rivalry: <b>${esc(pnameById(riv.a))}</b> has beaten <b>${esc(pnameById(riv.b))}</b> ${riv.w}–${riv.l} tonight. <button class="btn small" type="button" id="grudgeBtn" data-a="${riv.a}" data-b="${riv.b}">Make the next game a grudge match</button></div>` : ""}
         ${fallback ? `<div class="note">${esc(sp.name)} is out of games, so the wheel has everyone's.</div>` : ""}
         ${(n.paused || []).length ? `<div class="note">Paused: ${n.paused.slice().reverse().map((x) => `<b>${esc(gameById(x.pending.gameId)?.title || "?")}</b>`).join(", then ")}. It comes back once this game is recorded.</div>` : ""}
         <div class="row">
-          ${!pend && !n.wild && !lineupFull && !n.queueOn ? `<button class="btn big primary" type="button" id="spinBtn" ${!list.length || mainWheel.spinning ? "disabled" : ""}>${esc(SKINS[S.skin].spin)} the wheel</button>` : ""}
+          ${!pend && !n.wild && !lineupFull && !n.queueOn ? `<button class="btn big primary" type="button" id="spinBtn" data-spin ${!list.length || mainWheel.spinning ? "disabled" : ""}>${esc(SKINS[S.skin].spin)} the wheel</button>` : ""}
           <button class="btn ${pend ? "" : "big"}" type="button" id="injectToggle">Log a played game</button>
           ${!pend && !n.wild && list.length && !lineupFull && !n.queueOn ? `<button class="btn" type="button" id="pickToggle" aria-expanded="${pickOpen}">${pickOpen ? "Close the list" : "Pick a game"}</button>` : ""}
           ${!pend && !lineupFull && !n.queueOn ? `<button class="btn ghost" type="button" id="skipTurn">Skip turn</button>` : ""}
@@ -4715,6 +4851,9 @@ input, textarea { caret-color: var(--accent); }
         applyWinnerRule(form);
       }
     }
+    // someone sat out or came back while this game was up: re-check who drinks and who can win
+    const outs = n.players.filter((p) => p.out).map((p) => p.id).join(), all = n.players.map((p) => p.id).join();
+    if (form._who !== outs + "|" + all) { if (playerById(form.winner)?.out) form.winner = ""; if (form._who != null) applyWinnerRule(form); form._who = outs + "|" + all; }
     const picker = playerById(g.by);
     const injected = !!(n.pending && n.pending.injected);
     const amounts = [0.25, 0.5, 0.75, 1, 1.5, 2, 3];
@@ -4734,7 +4873,7 @@ input, textarea { caret-color: var(--accent); }
         <div class="stack" style="gap:6px">
           <div class="eyebrow">Who won?</div>
           <div class="winner-grid" role="radiogroup" aria-label="Winner">
-            ${n.players.filter((p) => !form.grudge || form.grudge.includes(p.id)).map((p) => `<label class="pick"><input type="radio" name="winner" value="${p.id}" ${form.winner === p.id ? "checked" : ""}><span>${pnameHTML(p)}</span></label>`).join("")}
+            ${inPlay(n).filter((p) => !form.grudge || form.grudge.includes(p.id)).map((p) => `<label class="pick"><input type="radio" name="winner" value="${p.id}" ${form.winner === p.id ? "checked" : ""}><span>${pnameHTML(p)}</span></label>`).join("")}
             <label class="pick"><input type="radio" name="winner" value="tie" ${form.winner === "tie" ? "checked" : ""}><span>Tie / nobody</span></label>
           </div>
         </div>
@@ -4751,7 +4890,7 @@ input, textarea { caret-color: var(--accent); }
         <div class="stack" style="gap:6px">
           <div class="eyebrow">Who drinks? Tap a name to leave them out, or fine-tune each pour.</div>
           <div class="drink-grid">
-            ${n.players.map((p) => { const d = form.drinks[p.id] || { on: false, amt: form.amount }; return `
+            ${inPlay(n).map((p) => { const d = form.drinks[p.id] || { on: false, amt: form.amount }; return `
               <div class="drinker ${d.on ? "" : "off"}" data-dpid="${p.id}">
                 <label><input type="checkbox" data-don="${p.id}" ${d.on ? "checked" : ""}> ${pnameHTML(p)}</label>
                 <button type="button" data-dstep="-0.25" aria-label="Less for ${esc(p.name)}">−</button>
@@ -4762,11 +4901,11 @@ input, textarea { caret-color: var(--accent); }
         </div>
         ${!injected ? `<details class="bets" ${Object.values(form.bets || {}).some(Boolean) ? "open" : ""}>
           <summary class="eyebrow">Side bets · wrong guesses drink ${fmtShots(S.betStake ?? 0.5)}</summary>
-          <div class="bet-grid">${n.players.map((p) => `<label class="field bet">${esc(pname(p))} bets on
-            <select data-bet="${p.id}" aria-label="${esc(p.name)}'s pick"><option value="">No bet</option>${n.players.filter((q) => !form.grudge || form.grudge.includes(q.id)).map((q) => `<option value="${q.id}" ${form.bets?.[p.id] === q.id ? "selected" : ""}>${esc(pname(q))}</option>`).join("")}</select></label>`).join("")}</div>
+          <div class="bet-grid">${inPlay(n).map((p) => `<label class="field bet">${esc(pname(p))} bets on
+            <select data-bet="${p.id}" aria-label="${esc(p.name)}'s pick"><option value="">No bet</option>${inPlay(n).filter((q) => !form.grudge || form.grudge.includes(q.id)).map((q) => `<option value="${q.id}" ${form.bets?.[p.id] === q.id ? "selected" : ""}>${esc(pname(q))}</option>`).join("")}</select></label>`).join("")}</div>
           <div class="muted" style="font-size:.85rem">Right guesses get to hand out ${fmtShots(S.betStake ?? 0.5)} to anyone.</div>
         </details>` : ""}
-        <div class="row">
+        <div class="row record-actions">
           <button class="btn big primary" type="button" id="recordBtn">Pour it</button>
           <button class="btn ghost" type="button" id="respinBtn">${injected ? ((n.paused || []).length ? "Cancel, back to " + esc(gameById(n.paused[n.paused.length - 1].pending.gameId)?.title || "the paused game") : "Cancel, back to the wheel") : n.pending?.queued ? "Skip it (back on the wheel)" : "Put it back &amp; respin"}</button>
         </div>
@@ -4776,7 +4915,7 @@ input, textarea { caret-color: var(--accent); }
   // New result form, filled from the settings: default shots on the line, winner-drinks-half.
   function newResultForm(extra) {
     const f = Object.assign({ winner: "", amount: S.defaultShots ?? 1, winnerHalf: !!S.winnerHalf, drinks: {} }, extra);
-    N().players.forEach((p) => (f.drinks[p.id] = { on: true, amt: f.amount }));
+    N().players.forEach((p) => (f.drinks[p.id] = { on: !p.out, amt: f.amount }));
     return f;
   }
   const winnerPour = (f) => q4(f.amount / 2);
@@ -4785,9 +4924,27 @@ input, textarea { caret-color: var(--accent); }
     N().players.forEach((p) => {
       const d = f.drinks[p.id] || (f.drinks[p.id] = { on: true, amt: f.amount });
       if (f.grudge && !f.grudge.includes(p.id)) { d.on = false; return; }
-      if (f.winner && f.winner !== "tie" && p.id === f.winner) { d.on = f.winnerHalf; d.amt = winnerPour(f); }
-      else { d.on = true; }
+      if (f.winner && f.winner !== "tie" && p.id === f.winner) {
+        if (d.man === "out") d.man = undefined;
+        if (!d.half) { d.full = d.amt; d.half = true; } // remembered, in case someone else turns out to be the winner
+        d.on = f.winnerHalf || d.man === "in"; d.amt = winnerPour(f);
+        return;
+      }
+      // no longer (or never) the winner: back to what they were pouring, and anyone left out by hand stays out
+      if (d.half) { d.amt = d.full ?? f.amount; d.half = false; if (d.man === "in" && !p.out) d.man = undefined; }
+      d.on = p.out ? d.man === "in" : d.man !== "out";
     });
+  }
+  // everyone's pour goes back to what's on the line (the winner's half is worked out again by the rule)
+  const levelDrinks = (f) => Object.values(f.drinks).forEach((d) => { d.amt = f.amount; d.half = false; d.full = undefined; });
+  // ticking a name by hand sticks, even when the winner or the amount changes afterwards
+  function tickDrinker(f, pid, on) {
+    const d = f.drinks[pid]; d.on = on;
+    d.man = pid === f.winner || playerById(pid)?.out ? (on ? "in" : undefined) : on ? undefined : "out";
+  }
+  function stepDrinker(f, pid, by) {
+    const d = f.drinks[pid]; d.amt = q4(d.amt + by);
+    if (d.amt > 0 && !d.on) tickDrinker(f, pid, true);
   }
   function syncDrinkersToWinner() { applyWinnerRule(form); }
   function winnerHalfHTML(f, id) {
@@ -4799,8 +4956,7 @@ input, textarea { caret-color: var(--accent); }
     const v = parseFloat(input.value);
     if (!(v >= 0)) return;
     f.amount = q4(v);
-    Object.values(f.drinks).forEach((d) => (d.amt = f.amount));
-    if (f.winner && f.winner !== "tie" && f.drinks[f.winner]) f.drinks[f.winner].amt = winnerPour(f);
+    levelDrinks(f); applyWinnerRule(f);
     $$(`${scope} [${attr}]`).forEach((el) => (el.querySelector(".mini-amt").textContent = fmtShots(f.drinks[el.getAttribute(attr)]?.amt ?? f.amount)));
   }
   $("#spinSide").addEventListener("input", (e) => { if (e.target.id === "amtInput" && form) typedAmount(form, e.target, "#spinSide", "data-dpid"); });
@@ -4809,7 +4965,7 @@ input, textarea { caret-color: var(--accent); }
     if (!form) return;
     const t = e.target;
     if (t.name === "winner") { form.winner = t.value; syncDrinkersToWinner(); renderSpin(); }
-    else if (t.dataset.don) { form.drinks[t.dataset.don].on = t.checked; renderSpin(); }
+    else if (t.dataset.don) { tickDrinker(form, t.dataset.don, t.checked); renderSpin(); }
     else if (t.id === "winnerHalf") { form.winnerHalf = t.checked; applyWinnerRule(form); renderSpin(); }
     else if (t.dataset.bet) { form.bets = form.bets || {}; form.bets[t.dataset.bet] = t.value; }
     else if (t.id === "amtInput") { /* handled live on input */ }
@@ -4817,8 +4973,7 @@ input, textarea { caret-color: var(--accent); }
   function setAmount(a) {
     if (!(a >= 0)) a = 1;
     form.amount = q4(a);
-    Object.values(form.drinks).forEach((d) => (d.amt = form.amount));
-    applyWinnerRule(form);
+    levelDrinks(form); applyWinnerRule(form);
     renderSpin();
   }
   $("#spinSide").addEventListener("input", (e) => {
@@ -4883,8 +5038,7 @@ input, textarea { caret-color: var(--accent); }
     if (t.dataset.amt) return setAmount(parseFloat(t.dataset.amt));
     if (t.dataset.step) return setAmount(form.amount + parseFloat(t.dataset.step));
     if (t.dataset.dstep) {
-      const pid = t.closest("[data-dpid]").dataset.dpid, d = form.drinks[pid];
-      d.amt = q4(d.amt + parseFloat(t.dataset.dstep)); if (d.amt > 0) d.on = true;
+      stepDrinker(form, t.closest("[data-dpid]").dataset.dpid, parseFloat(t.dataset.dstep));
       return renderSpin();
     }
     if (t.id === "respinBtn") { dropUnusedExtra(); form = null; if (n.pending?.injected) resumePaused(); else n.pending = null; mainWheel._parked = false; nextFromQueue(n); save(); renderSpin(); return; }
@@ -4910,6 +5064,8 @@ input, textarea { caret-color: var(--accent); }
     const b = e.target.closest("[data-pool]"); if (!b) return;
     N().pool = b.dataset.pool; save(); renderSpin();
   });
+  $("#poolCtl").addEventListener("toggle", (e) => { if (e.target.matches(".pool-opts")) poolOpen = e.target.open; }, true);
+  $("#spinBar").addEventListener("click", (e) => { if (e.target.closest("[data-spin]")) doSpin(); });
   $("#hubSpin").addEventListener("click", () => doSpin());
   $("#mainWheel").addEventListener("click", () => { if (wheelStyle() === "big") doSpin(); });
   // ---------- Log a played game ----------
@@ -4974,8 +5130,7 @@ input, textarea { caret-color: var(--accent); }
   function setLogAmount(a) {
     if (!(a >= 0)) a = 1;
     logForm.amount = q4(a);
-    Object.values(logForm.drinks).forEach((d) => (d.amt = logForm.amount));
-    applyWinnerRule(logForm);
+    levelDrinks(logForm); applyWinnerRule(logForm);
     renderLog();
   }
   async function saveLog() {
@@ -5008,8 +5163,7 @@ input, textarea { caret-color: var(--accent); }
     if (t.dataset.lamt) return setLogAmount(parseFloat(t.dataset.lamt));
     if (t.dataset.lstep) return setLogAmount(logForm.amount + parseFloat(t.dataset.lstep));
     if (t.dataset.ldstep) {
-      const d = logForm.drinks[t.closest("[data-ldpid]").dataset.ldpid];
-      d.amt = q4(d.amt + parseFloat(t.dataset.ldstep)); if (d.amt > 0) d.on = true;
+      stepDrinker(logForm, t.closest("[data-ldpid]").dataset.ldpid, parseFloat(t.dataset.ldstep));
       return renderLog();
     }
     if (t.id === "logSave") return saveLog();
@@ -5026,7 +5180,7 @@ input, textarea { caret-color: var(--accent); }
     if (t.name === "logWinner") {
       logForm.winner = t.value; applyWinnerRule(logForm);
       renderLog();
-    } else if (t.dataset.ldon) { logForm.drinks[t.dataset.ldon].on = t.checked; renderLog(); }
+    } else if (t.dataset.ldon) { tickDrinker(logForm, t.dataset.ldon, t.checked); renderLog(); }
     else if (t.id === "logWinnerHalf") { logForm.winnerHalf = t.checked; applyWinnerRule(logForm); renderLog(); }
     else if (t.id === "logAmt") { /* handled live on input */ }
   });
@@ -5038,9 +5192,21 @@ input, textarea { caret-color: var(--accent); }
     const items = mainWheel.items; if (!items.length) return;
     const k = randInt(items.length);
     $("#hubSpin").disabled = true;
-    const sb = $("#spinBtn"); if (sb) sb.disabled = true;
+    $$("#view-spin [data-spin]").forEach((b) => (b.disabled = true));
     await mainWheel.spinTo(k);
     const g = items[k];
+    // another phone may have changed the shared night while the wheel turned
+    if (N() !== n) {
+      const now = N(), taken = now.pending || now.wild || now.queueOn || now.reorder;
+      if (now.id !== n.id || !now.started || taken || (!g.wild && !callable().some((x) => x.id === g.id))) {
+        mainWheel._parked = false; renderAll();
+        return toast(taken && now.id === n.id ? "Another phone already has a game up" : "The night changed on another phone. Spin again.");
+      }
+      return landSpin(now, g);
+    }
+    return landSpin(n, g);
+  }
+  async function landSpin(n, g) {
     if (g.wild) return landWild(g.wild);
     if (roundMode(n) && !n.queueOn) {
       const who = spinner(), game = gameById(g.id);
@@ -5051,10 +5217,19 @@ input, textarea { caret-color: var(--accent); }
     }
     n.pending = { gameId: g.id, spunBy: spinner().id, by: allGames().find((x) => x.id === g.id)?.by };
     mainWheel._parked = true;
-    save(); fanfare(); buzz("land"); renderSpin();
+    save(); fanfare(); buzz("land");
+    // on phones the result card takes the wheel's place, so let everyone see where it stopped first
+    if (!reduceMotion && matchMedia("(max-width: 679px)").matches) { mainWheel.spinning = true; await wait(700); mainWheel.spinning = false; }
+    renderAll();
+    if (N().pending?.gameId !== g.id) return; // changed on another phone in the meantime
     const pickedBy = playerById(n.pending.by);
     say(`${sentence(SKINS[S.skin].landed)} ${gameById(g.id)?.title || ""}.${pickedBy ? ` ${sayName(pickedBy)}'s pick.` : ""}`);
-    $("#landed")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
+    showResult();
+  }
+  // bring the result card into view: to the top of the screen on phones, where it sits above the wheel
+  function showResult() {
+    if (matchMedia("(max-width: 679px)").matches) { if (S.tab === "spin") window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" }); }
+    else $("#landed")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
   }
 
   async function landWild(k) {
@@ -5062,11 +5237,11 @@ input, textarea { caret-color: var(--accent); }
     n.wild = { k, spunBy: spinner()?.id };
     if (k === "double") n.nextMod = Object.assign({}, n.nextMod, { double: true });
     if (k === "reverse") n.dir = -(n.dir || 1);
-    save(); fanfare(); buzz("wild"); renderSpin();
+    save(); fanfare(); buzz("wild"); renderSpin(); showResult();
     say(`Wild slice! ${WILDS[k].label}`);
     if (k === "everyone") {
       const amt = 0.5;
-      const drinks = n.players.map((p) => ({ pid: p.id, amt }));
+      const drinks = inPlay(n).map((p) => ({ pid: p.id, amt }));
       n.rounds.push({ id: uid(), ts: Date.now(), gameId: null, note: "Wild: Everyone drinks", winner: null, drinks });
       save(); renderSpin();
       await pour(drinks, { notes: ["Wild slice! Everybody drinks."] });
@@ -5094,7 +5269,7 @@ input, textarea { caret-color: var(--accent); }
     const drinks = Object.entries(form.drinks).filter(([pid, d]) => d.on && d.amt > 0 && playerById(pid)).map(([pid, d]) => ({ pid, amt: d.amt }));
     const notes = [];
     // side bets: wrong guesses drink the stake, right guesses hand it out
-    const bets = Object.entries(form.bets || {}).filter(([, pick]) => pick).map(([pid, pick]) => ({ pid, pick, right: !!winner && pick === winner }));
+    const bets = Object.entries(form.bets || {}).filter(([pid, pick]) => pick && playerById(pid) && !playerById(pid).out).map(([pid, pick]) => ({ pid, pick, right: !!winner && pick === winner }));
     if (winner && bets.length) {
       const stake = S.betStake ?? 0.5;
       bets.filter((b) => !b.right).forEach((b) => addDrink(drinks, b.pid, stake));
@@ -5204,6 +5379,7 @@ input, textarea { caret-color: var(--accent); }
     }
     if (!e.target.closest("#undoRound")) return;
     const n = N(); const r = n.rounds.pop();
+    unFinale(n, r);
     if (r && r.queued && !n.wild && gameById(r.gameId)) {
       if (n.pending?.queued) { const back = Object.assign({}, n.pending); delete back.queued; (n.queue = n.queue || []).unshift(back); }
       if (!n.pending || n.pending.queued) {
@@ -5375,7 +5551,11 @@ input, textarea { caret-color: var(--accent); }
     const st = e.target.closest("[data-restep]");
     if (st) {
       const box = st.closest("[data-repid]"), d = roundEdit.drinks[box.dataset.repid];
-      d.amt = Math.max(0.25, q4(d.amt + parseFloat(st.dataset.restep))); d.on = true;
+      const by = parseFloat(st.dataset.restep);
+      // a "taken off" entry steps below zero too (skipping nothing at all); every other round stays at ¼ or more
+      const back = Object.values(roundEdit.drinks).some((x) => x.on && x.amt < 0) || d.amt < 0;
+      d.amt = Math.round((d.amt + by) * 4) / 4; if (back) { if (!d.amt) d.amt = by; } else d.amt = Math.max(0.25, d.amt);
+      d.on = true;
       box.querySelector(".mini-amt").textContent = fmtShots(d.amt); box.classList.remove("off"); box.querySelector("[data-reon]").checked = true; reTotal();
       return;
     }
@@ -5383,7 +5563,7 @@ input, textarea { caret-color: var(--accent); }
     const n = N(), i = n.rounds.findIndex((x) => x.id === roundEdit.rid), r = n.rounds[i];
     if (b.id === "reDelete") {
       if (!roundEdit.delArm) { roundEdit.delArm = true; b.textContent = "Tap again to delete"; return; }
-      if (r) n.rounds.splice(i, 1);
+      if (r) { n.rounds.splice(i, 1); unFinale(n, r); }
       roundEdit = null; save(); closeSheet(); renderAll(); toast("Round deleted"); return;
     }
     if (b.id !== "reSave" || !r) return;
@@ -5392,7 +5572,7 @@ input, textarea { caret-color: var(--accent); }
       r.title = title; r.winner = roundEdit.winner === "tie" ? null : roundEdit.winner; r.sub = roundEdit.sub || undefined;
       (r.bets || []).forEach((bt) => (bt.right = !!r.winner && bt.pick === r.winner));
     } else r.note = roundEdit.note.trim() || r.note;
-    r.drinks = Object.entries(roundEdit.drinks).filter(([, d]) => d.on && d.amt > 0).map(([pid, d]) => ({ pid, amt: d.amt }));
+    r.drinks = Object.entries(roundEdit.drinks).filter(([, d]) => d.on && d.amt).map(([pid, d]) => ({ pid, amt: d.amt }));
     r.edited = Date.now();
     roundEdit = null; save(); closeSheet(); renderAll(); toast("Round updated");
   });
@@ -5576,7 +5756,7 @@ input, textarea { caret-color: var(--accent); }
     $("#rulesCard").innerHTML = head + (list.length ? `<ol class="rules">${list.map((r) => `<li>
         <span class="rule-text">${esc(r.text)}</span><span class="rule-amt num">${fmtShots(r.amt)}</span>
         <button class="btn small" type="button" data-rulebreak="${r.id}" aria-expanded="${ruleArm === r.id}">Broke it</button>
-        ${ruleArm === r.id ? `<div class="rule-who"><span class="muted">Who broke it?</span>${n.players.map((p) => `<button class="btn small" type="button" data-rulewho="${p.id}">${pnameHTML(p)}</button>`).join("")}<button class="btn small ghost" type="button" data-rulecancel>Cancel</button></div>` : ""}
+        ${ruleArm === r.id ? `<div class="rule-who"><span class="muted">Who broke it?</span>${inPlay(n).map((p) => `<button class="btn small" type="button" data-rulewho="${p.id}">${pnameHTML(p)}</button>`).join("")}<button class="btn small ghost" type="button" data-rulecancel>Cancel</button></div>` : ""}
       </li>`).join("")}</ol>` : `<div class="muted">No house rules yet. Tap Edit to add some.</div>`);
   }
   $("#rulesCard").addEventListener("input", (e) => {
@@ -5651,7 +5831,9 @@ input, textarea { caret-color: var(--accent); }
   document.addEventListener("pointerdown", function askTilt() { document.removeEventListener("pointerdown", askTilt); Tilt.start(true); });
 
   // ---------- Pour animation ----------
-  let pourSkip = false;
+  let pourNow = null; // the pour on screen: { skip, wake }
+  const nap = (run, ms) => (run.skip ? Promise.resolve() : new Promise((res) => { const t = setTimeout(res, ms); run.wake = () => { clearTimeout(t); res(); }; }));
+  function closePour() { const run = pourNow; $("#pour").hidden = true; if (run) { run.skip = true; run.wake && run.wake(); } }
   async function pour(drinks, { notes = [], water = false, names = [], sayNames = names, quiet = [], intro = "" } = {}) {
     if (!drinks.length && !water && !notes.length) return;
     if (water) say(`Water round. ${listNames(sayNames.map(speechText))}, grab a glass of water.`);
@@ -5665,33 +5847,37 @@ input, textarea { caret-color: var(--accent); }
       say([intro ? sentence(intro) : "", ...Object.entries(byAmt).map(([a, ns]) => `${listNames(ns)}, drink ${spokenShots(+a)}.`), own ? `${sayName(own)}: ${sentence(own.drinkLine.trim())}` : "", ...spoken].filter(Boolean).join(" "));
       if (drinks.some((d) => d.amt >= 2)) stinger("big");
     }
+    closePour(); // a new pour takes over from one still on screen
+    const run = (pourNow = { skip: false, wake: null });
     const max = water ? 1 : drinks.length ? Math.max(...drinks.map((d) => d.amt)) : 0;
     const groups = {};
     drinks.forEach((d) => (groups[d.amt] = groups[d.amt] || []).push(pnameById(d.pid)));
     const who = water ? `💧 ${names.map(esc).join(", ")}: grab a glass of water.` : Object.entries(groups).map(([a, ns]) => `${ns.map(esc).join(", ")} · ${fmtShots(+a)}`).join("<br>");
     const ov = $("#pour"), card = $("#pourCard");
     card.innerHTML = `<div class="eyebrow">${water ? "Water round" : "Bottoms up"}</div>${glassSVG(0, { water })}<div class="count num" id="pourCount">${water ? "💧" : "0"}</div><div class="who">${who}</div>${notes.map((t) => `<div class="pour-note">${esc(t)}</div>`).join("")}<div class="quip">${water ? "Hydrate or die-drate." : esc(pickOne(SKINS[S.skin].quips))}</div><div class="muted" style="font-size:.8rem">Tap to close</div>`;
-    ov.hidden = false; pourSkip = false; Music.duck(true); if (embedNow) embedVolume(Math.round((S.musicVol ?? 40) * 0.3));
+    ov.hidden = false; Music.duck(true); if (embedNow) embedVolume(Math.round((S.musicVol ?? 40) * 0.3));
     const svg = card.querySelector("svg");
-    await wait(60);
+    await nap(run, 60);
     let left = max, count = 0;
     const fast = max > 4;
-    while (left > 0.001 && !pourSkip) {
+    while (left > 0.001 && !run.skip) {
       const f = Math.min(1, left);
       const ms = (fast ? 450 : 900) * f + 250;
       setGlass(svg, f, ms);
       if (water) blip(500 + 300 * f, ms / 1000, "sine", 0.03); else blip(300 + 400 * f, ms / 1000, pack().pour || "sine", 0.03);
       buzz(water ? "water" : "shot", water ? undefined : Math.round(ms * 0.6));
-      await wait(ms);
+      await nap(run, ms);
       count += f; left -= f;
-      if (!water) $("#pourCount").textContent = fmtShots(count);
-      if (left > 0.001 && !pourSkip) { await wait(fast ? 120 : 260); setGlass(svg, 0, fast ? 220 : 380); await wait(fast ? 240 : 400); }
+      if (!water && !run.skip) $("#pourCount").textContent = fmtShots(count);
+      if (left > 0.001 && !run.skip) { await nap(run, fast ? 120 : 260); setGlass(svg, 0, fast ? 220 : 380); await nap(run, fast ? 240 : 400); }
     }
-    if (!water && max) $("#pourCount").textContent = fmtShots(max);
-    if (!pourSkip) await wait(1600 + notes.length * 900);
+    if (!water && max && !run.skip) $("#pourCount").textContent = fmtShots(max);
+    await nap(run, 1600 + notes.length * 900);
+    if (pourNow !== run) return; // a newer pour owns the screen now
+    pourNow = null;
     ov.hidden = true; if (!speaking) Music.duck(false); if (embedNow) embedVolume(S.musicVol ?? 40);
   }
-  $("#pour").addEventListener("click", () => { pourSkip = true; $("#pour").hidden = true; });
+  $("#pour").addEventListener("click", closePour);
 
   // ---------- Scores ----------
   const prevFill = {};
@@ -5721,8 +5907,9 @@ input, textarea { caret-color: var(--accent); }
           const cur = part > 0.001 ? part : (whole > 0 ? 1 : 0);
           const shown = Math.min(whole, 20);
           const stk = streaks()[p.id] || 0;
-          return `<div class="panel scard" data-sp="${p.id}" data-fill="${cur}" style="border-top:4px solid ${colorOf(p, n.players.indexOf(p))}">
+          return `<div class="panel scard ${p.out ? "sat" : ""}" data-sp="${p.id}" data-fill="${cur}" style="border-top:4px solid ${colorOf(p, n.players.indexOf(p))}">
             ${most > 0 && s === most ? `<span class="crown">Most poured</span>` : ""}
+            ${p.out ? `<span class="crown sat-tag">💤 Sitting out</span>` : ""}
             ${topWins > 0 && t[p.id].wins === topWins ? `<span class="crown alt">Top winner</span>` : ""}
             <div class="pname" style="margin-top:18px">${pnameHTML(p)}${stk >= 3 ? ` <span title="${stk} wins in a row">🔥${stk}</span>` : ""}</div>
             ${glassSVG(prevFill[p.id] ?? 0, { cls: "glass-big", key: p.glass })}
@@ -5737,6 +5924,7 @@ input, textarea { caret-color: var(--accent); }
               <span class="muted" style="font-size:.8rem;align-self:center">Take off</span>
               ${[0.25, 0.5, 1].map((a) => `<button class="btn small" type="button" data-pen="-${a}" data-pid="${p.id}" aria-label="Take ${fmtShots(a)} off ${esc(p.name)}">−${fmtShots(a)}</button>`).join("")}
               ${lastShot(p.id) ? `<button class="btn small ghost" type="button" data-undoshot="${p.id}">${undoShotArm === p.id ? `Take back ${fmtShots(lastShot(p.id).d.amt)}?` : "↩ Undo shot"}</button>` : ""}
+              ${n.started ? `<button class="btn small ghost" type="button" data-sit="${p.id}" aria-pressed="${!!p.out}">${p.out ? "Back in" : "💤 Sit out"}</button>` : ""}
             </div>
           </div>`;
         }).join("")}
@@ -5757,6 +5945,7 @@ input, textarea { caret-color: var(--accent); }
   }
   $("#view-scores").addEventListener("click", async (e) => {
     const sh = e.target.closest("[data-sheet]"); if (sh) return openSheet(sh.dataset.sheet);
+    const sit = e.target.closest("[data-sit]"); if (sit) return toggleOut(sit.dataset.sit);
     const u = e.target.closest("[data-undoshot]");
     if (u) {
       const pid = u.dataset.undoshot, hit = lastShot(pid); if (!hit) return;
@@ -5776,7 +5965,7 @@ input, textarea { caret-color: var(--accent); }
     // negative amounts take shots off: logged as an adjustment, no pour
     if (amt < 0) {
       N().rounds.push({ id: uid(), ts: Date.now(), gameId: null, note: "Shots taken off", winner: null, drinks: d });
-      save(); renderAll(); toast(`${fmtShots(amt)} for ${pname(p)}`); buzz("rule"); if (amt > 0) stinger("penalty");
+      save(); renderAll(); toast(`${fmtShots(amt)} for ${pname(p)}`); buzz("rule");
       return;
     }
     const before = totals();
@@ -5956,7 +6145,7 @@ input, textarea { caret-color: var(--accent); }
   const roundName = (count) => (count === 1 ? "Final" : count === 2 ? "Semifinals" : "Quarterfinals");
   function buildFinale(count) {
     const n = N(), t = totals();
-    const seeds = n.players.slice().sort((a, b) => t[b.id].wins - t[a.id].wins || t[a.id].shots - t[b.id].shots).slice(0, count);
+    const seeds = inPlay(n).sort((a, b) => t[b.id].wins - t[a.id].wins || t[a.id].shots - t[b.id].shots).slice(0, count);
     const size = count <= 2 ? 2 : count <= 4 ? 4 : 8;
     const matches = SEED_ORDER[size].map(([i, j]) => {
       const a = seeds[i]?.id || null, b = seeds[j]?.id || null;
@@ -5978,9 +6167,9 @@ input, textarea { caret-color: var(--accent); }
     const n = N(), f = n.finale;
     if (!n.started) return `<div class="muted">Start the night first.</div>`;
     if (!f) {
-      const opts = [2, 4, 8].filter((k) => k === 2 || n.players.length > k / 2);
+      const opts = [2, 4, 8].filter((k) => k === 2 || inPlay(n).length > k / 2);
       return `<div class="muted">Seeds the top players by tonight's wins (fewest shots breaks ties). Each match is one game, and the loser drinks ${fmtShots(S.defaultShots ?? 1)}.</div>
-        <div class="row">${opts.map((k) => `<button class="btn ${k === 4 ? "primary" : ""}" type="button" data-fsize="${k}">Top ${Math.min(k, n.players.length)}</button>`).join("")}</div>`;
+        <div class="row">${opts.map((k) => `<button class="btn ${k === 4 ? "primary" : ""}" type="button" data-fsize="${k}">Top ${Math.min(k, inPlay(n).length)}</button>`).join("")}</div>`;
     }
     const pool = [...new Set([...callable().map((g) => g.title), ...gameLibrary().map((g) => g.title)])];
     return `${f.champion ? `<div class="champion">👑 ${esc(pnameById(f.champion))} wins the finale!</div>` : ""}
@@ -5994,17 +6183,24 @@ input, textarea { caret-color: var(--accent); }
       <datalist id="finaleGames">${pool.map((t) => `<option value="${esc(t)}"></option>`).join("")}</datalist>
       <div class="row"><button class="btn ghost" type="button" id="finaleReset">${finaleResetArm ? "Tap again to reset" : "Reset bracket"}</button></div>`;
   }
+  // taking back a finale game reopens its match, and drops any later round of the bracket that was built on it
+  function unFinale(n, r) {
+    const f = n.finale; if (!r || !r.finale || !f) return;
+    const ri = f.rounds.findIndex((rd) => rd.some((m) => m.rid === r.id)); if (ri < 0) return;
+    const m = f.rounds[ri].find((x) => x.rid === r.id);
+    m.winner = null; delete m.rid; f.champion = null; f.rounds.length = ri + 1;
+  }
   let finaleResetArm = false;
   async function finaleWin(ri, mi, side) {
     const n = N(), f = n.finale, m = f.rounds[ri][mi];
     m.winner = m[side]; const loser = side === "a" ? m.b : m.a;
     const title = (m.game || "").trim() || "Finale match";
-    m.game = title;
+    m.game = title; m.rid = uid();
     const extra = { id: uid(), title, by: null };
     (n.extras = n.extras || []).push(extra);
     const drinks = loser ? [{ pid: loser, amt: f.stake }] : [];
     const before = totals(), tb = trophyKeys();
-    n.rounds.push({ id: uid(), ts: Date.now(), gameId: extra.id, title, by: null, spunBy: null, injected: true, finale: true, winner: m.winner, drinks, skin: S.skin });
+    n.rounds.push({ id: m.rid, ts: Date.now(), gameId: extra.id, title, by: null, spunBy: null, injected: true, finale: true, winner: m.winner, drinks, skin: S.skin });
     advanceFinale();
     save(); renderSheet(); renderAll();
     const notes = f.champion ? [`👑 ${pnameById(f.champion)} wins the finale!`] : [];
@@ -6021,16 +6217,82 @@ input, textarea { caret-color: var(--accent); }
   // Phones share the night through a free public MQTT relay. The room code picks the relay (its last digit) and is
   // the encryption key: every message is AES-GCM encrypted with it on a hashed topic, so the relay only sees noise.
   // Each change sends the whole night plus house rules as one retained message, so a phone that joins late gets it.
-  // The highest version wins (a counter, not the clock, so phone clocks don't matter); ties go to the larger device id.
+  // Every message has an id and names the one it was built on (parent). When two phones change things at the same time,
+  // the later message names an older parent, so each phone merges it (mergeShared: rounds, players and games by id,
+  // everything else field by field) and the merged night goes out again. A phone has one message in flight at a time.
+  // Sync.canon is the shared night as last agreed. It's also saved in pd.syncBase, so changes made offline, even across
+  // a restart, are merged in on reconnect. Messages without an id come from an older version of the app; the version counter says what they were built on.
   const SYNC_RELAYS = ["wss://broker.hivemq.com:8884/mqtt", "wss://broker.emqx.io:8084/mqtt", "wss://test.mosquitto.org:8081/mqtt"];
   const MQTT_SRC = "https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js";
   const devSetting = (k) => { try { return localStorage.getItem(k); } catch { return null; } }; // test hooks for a local relay
   const CODE_ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-  const Sync = { client: null, key: null, topic: null, v: 0, last: "", histLast: "", musicLast: "", applying: false, peers: new Set(), status: "off", timer: null, joining: false, prefill: "" };
+  const Sync = { client: null, key: null, topic: null, v: 0, last: "", canon: null, snaps: new Map(), vers: new Map(), inflight: null, force: false, heard: false, histLast: "", musicLast: "", applying: false, peers: new Set(), status: "off", timer: null, joining: false, prefill: "" };
   if (!S.deviceId) { S.deviceId = uid() + uid(); save(); }
   const normCode = (t) => { const c = String(t || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); return /^[A-Z2-9]{6}[1-3]$/.test(c) ? c : null; };
   const relayFor = (code) => devSetting("pd.syncRelay") || SYNC_RELAYS[+code.slice(-1) - 1];
   const syncSnap = () => JSON.stringify({ night: S.night, rules: S.houseRules || null });
+  const SYNC_BASE = "pd.syncBase";
+  const stable = (x) => JSON.stringify(x, (k, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]])) : v));
+  const same = (a, b) => a === b || stable(a ?? null) === stable(b ?? null);
+  const plain = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+  const itemId = (x) => (plain(x) ? x.id || (x.gameId && x.spunBy !== undefined ? "g" + x.gameId : x.result !== undefined && x.ts ? "t" + x.ts : null) : null);
+  const byId = (l) => Array.isArray(l) && l.every(itemId);
+  const WHOLE = new Set(["pending", "wild", "nextMod", "finale", "paused"]); // only make sense as a unit
+  // three-way merge: what each side changed since base is kept; if both changed the same thing, theirs wins
+  function merge3(base, ours, theirs, key) {
+    if (same(ours, theirs) || same(base, theirs)) return ours;
+    if (same(base, ours) || WHOLE.has(key)) return theirs;
+    if (byId(ours) && byId(theirs)) return mergeList(byId(base) ? base : [], ours, theirs);
+    if (plain(ours) && plain(theirs)) {
+      const out = {};
+      new Set([...Object.keys(ours), ...Object.keys(theirs)]).forEach((k) => { const v = merge3(base?.[k], ours[k], theirs[k], k); if (v !== undefined) out[k] = v; });
+      return out;
+    }
+    return theirs;
+  }
+  function mergeList(base, ours, theirs) {
+    const map = (l) => new Map(l.map((x) => [itemId(x), x])), B = map(base), O = map(ours), T = map(theirs);
+    const order = (l, other) => l.map(itemId).filter((id) => B.has(id) && other.has(id)).join();
+    const moved = order(theirs, B) !== order(base, T); // they re-ordered the list, so their order leads
+    const [first, second] = moved ? [theirs, ours] : [ours, theirs], out = [];
+    const put = (x, onlyNew) => {
+      const id = itemId(x), o = O.get(id), t = T.get(id);
+      if (o && t) { if (!onlyNew) out.push(merge3(B.get(id), o, t)); } else if (!B.has(id)) out.push(x); // in base but gone on one side: removed
+    };
+    first.forEach((x) => put(x, false)); second.forEach((x) => put(x, true));
+    return out;
+  }
+  // base, ours and theirs are { night, rules }
+  function mergeShared(base, ours, theirs) {
+    const b = base || {}, rules = merge3(b.rules, ours.rules, theirs.rules), id = b.night?.id;
+    // one side ended the night: that sticks, whatever the other did to the old one (each phone keeps its own copy in History)
+    if (ours.night.id !== theirs.night.id) return { night: id && theirs.night.id === id ? ours.night : theirs.night, rules };
+    const n = Object.assign({}, merge3(b.night?.id === ours.night.id ? b.night : {}, ours.night, theirs.night));
+    // the same wheel game recorded on two phones at once counts once
+    const was = new Set((b.night?.rounds || []).map((r) => r.id)), seen = new Set();
+    n.rounds = n.rounds.filter((r) => {
+      if (!r.gameId || r.injected) return true;
+      if (seen.has(r.gameId) && !was.has(r.id)) return false;
+      seen.add(r.gameId); return true;
+    });
+    if (n.pending && seen.has(n.pending.gameId)) n.pending = null;
+    if (n.queue) n.queue = n.queue.filter((q) => !seen.has(q.gameId) && q.gameId !== n.pending?.gameId);
+    return { night: n, rules };
+  }
+  const shared = () => JSON.parse(syncSnap());
+  function setCanon(id, data, v) {
+    Sync.canon = { id, data }; Sync.snaps.set(id, data); if (v && !Sync.vers.has(v)) Sync.vers.set(v, id);
+    if (Sync.snaps.size > 40) Sync.snaps.delete(Sync.snaps.keys().next().value);
+    if (S.sync) try { localStorage.setItem(SYNC_BASE, JSON.stringify({ code: S.sync.code, id, data })); } catch { /* storage full: offline changes just won't survive a restart */ }
+  }
+  function syncReset(code) {
+    Object.assign(Sync, { v: 0, last: "", canon: null, inflight: null, force: false, heard: false }); Sync.snaps.clear(); Sync.vers.clear();
+    try {
+      const b = code && JSON.parse(localStorage.getItem(SYNC_BASE) || "null");
+      if (b && b.code === code && b.id && b.data?.night) setCanon(b.id, b.data);
+      else if (!code) localStorage.removeItem(SYNC_BASE);
+    } catch { /* no saved base */ }
+  }
   // History (past nights) travels separately on <topic>/history: each phone sends everything it has, and the
   // other merges by night id, so the two end up with the same History. Deleted nights leave their id in
   // S.archiveGone so the delete spreads instead of the night coming back. Per phone: S.syncHistory (on by default).
@@ -6083,7 +6345,7 @@ input, textarea { caret-color: var(--accent); }
     const music = {}; Object.keys(S.themeMusic || {}).forEach((k) => { if (SKINS[k] || k === "*" || !/^custom/.test(k)) music[k] = tmList(k).map(({ from, ...x }) => x); });
     Sync.client.publish(`${Sync.topic}/music`, await sealHist({ from: S.deviceId, music, gone: (S.musicGone || []).slice(-300) }), { retain: true, qos: 1 });
   }
-  function mergeMusic(obj) {
+  function mergeMusic(obj, fromPhone = true) {
     if (!obj || typeof obj.music !== "object") return;
     const before = musicSig(), gone = (S.musicGone = S.musicGone || []);
     (obj.gone || []).forEach((g) => { if (typeof g === "string" && !gone.includes(g)) gone.push(g); });
@@ -6091,6 +6353,7 @@ input, textarea { caret-color: var(--accent); }
     let added = 0;
     const keys = new Set([...Object.keys(S.themeMusic || {}), ...Object.keys(obj.music)]);
     keys.forEach((k) => {
+      if (!/^[\w*-]{1,40}$/.test(k)) return;
       const list = tmList(k).filter((x) => !gone.includes(k + "|" + linkKey(x)));
       (Array.isArray(obj.music[k]) ? obj.music[k] : []).forEach((raw) => {
         const x = raw && parseMusicLink(raw.url); if (!x) return;
@@ -6099,13 +6362,13 @@ input, textarea { caret-color: var(--accent); }
         if (mine) { if ((raw.named || 0) > (mine.named || 0)) { mine.name = raw.name ? String(raw.name).slice(0, 40) : undefined; mine.named = raw.named; } return; } // renamed on the other phone
         if (raw.name) x.name = String(raw.name).slice(0, 40);
         if (raw.named) x.named = raw.named;
-        x.from = "the other phone"; list.push(x); added++;
+        if (fromPhone) x.from = "the other phone"; list.push(x); added++;
       });
       tmSet(k, list);
     });
     if (musicSig() === before) return;
     save(); if (S.music) applyMusic(); if (S.tab === "history") renderWhenFree();
-    if (added) toast(`♪ Got ${added} music link${added === 1 ? "" : "s"} from the other phone`);
+    if (added && fromPhone) toast(`♪ Got ${added} music link${added === 1 ? "" : "s"} from the other phone`);
   }
   function mergeHistory(obj) {
     if (!obj || !Array.isArray(obj.nights)) return;
@@ -6114,8 +6377,9 @@ input, textarea { caret-color: var(--accent); }
     if (gone.length > 500) gone.splice(0, gone.length - 500);
     S.archive = S.archive.filter((x) => !gone.includes(x.id));
     let added = 0;
-    obj.nights.forEach((nt) => {
-      if (!nt || !nt.id || !Array.isArray(nt.rounds) || !Array.isArray(nt.players) || gone.includes(nt.id) || nt.id === S.night.id) return;
+    obj.nights.forEach((raw) => {
+      const nt = raw && raw.id && cleanNight(raw);
+      if (!nt || gone.includes(nt.id) || nt.id === S.night.id) return;
       const i = S.archive.findIndex((x) => x.id === nt.id);
       if (i < 0) { S.archive.push(nt); added++; }
       else if (nt.rounds.length > S.archive[i].rounds.length) S.archive[i] = nt; // the copy with more rounds logged wins
@@ -6149,6 +6413,7 @@ input, textarea { caret-color: var(--accent); }
     return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, Sync.key, b.slice(12))));
   }
   function syncDisconnect() {
+    clearTimeout(Sync.inflight?.timer); Sync.inflight = null;
     const c = Sync.client; Sync.client = null; Sync.peers = new Set(); Sync.status = "off";
     if (c) { try { if (c.connected) c.publish(`${Sync.topic}/here/${S.deviceId}`, new Uint8Array(0), { retain: true }); c.end(false); } catch { /* already gone */ } }
   }
@@ -6170,7 +6435,9 @@ input, textarea { caret-color: var(--accent); }
         client.publish(here, "1", { retain: true });
         Sync.status = "on"; syncUI();
         if (first) { first = false; clearTimeout(t); res(); }
-        else setTimeout(syncPush, 1500); // after a reconnect: take the newer shared night first, then send ours if it's newer
+        else { // after a reconnect: take the shared night first, then send what changed here
+          clearTimeout(Sync.inflight?.timer); Sync.inflight = null; setTimeout(syncPush, 1500);
+        }
       });
       client.on("message", (tp, msg) => { if (Sync.client === client) onSyncMessage(tp, msg); });
       client.on("offline", () => { if (Sync.client === client) { Sync.status = "reconnecting"; syncUI(); } });
@@ -6195,11 +6462,32 @@ input, textarea { caret-color: var(--accent); }
       if (h && h.from !== S.deviceId) { mergeHistory(h); histPush(); } // send back anything the other phone was missing
       return;
     }
-    let obj; try { obj = await unseal(msg); } catch { return; } // not ours, or a different code
-    if (!obj || !obj.night) return;
-    if (obj.from === S.deviceId) { Sync.v = Math.max(Sync.v, obj.v); return; }
-    if (obj.v < Sync.v || (obj.v === Sync.v && obj.from < S.deviceId)) return;
-    applyRemote(obj);
+    let raw; try { raw = await unseal(msg); } catch { return; } // not ours, or a different code
+    const night = raw && cleanNight(raw.night); if (!night) return;
+    onShared({ v: +raw.v || 0, from: String(raw.from), id: typeof raw.id === "string" ? raw.id : null, parent: raw.parent || null, data: { night, rules: cleanRules(raw.rules) } });
+  }
+  function onShared(m) {
+    const prev = Sync.canon, echo = !!m.id && Sync.inflight?.id === m.id;
+    Sync.heard = true;
+    if (!m.id) { // from an older version of the app
+      m.parent = Sync.vers.get(m.v - 1) || null; // it was built on the version before it
+      if (m.from === S.deviceId || (m.v < Sync.v && !m.parent)) { Sync.v = Math.max(Sync.v, m.v); return; }
+      m.id = "v" + m.v + m.from;
+    }
+    Sync.v = Math.max(Sync.v, m.v);
+    if (echo) { clearTimeout(Sync.inflight.timer); Sync.inflight = null; }
+    if (prev && prev.id === m.id) { if (Sync.force) syncQueue(); return; } // the retained copy of what we already have
+    const stale = !!prev && m.parent !== prev.id && Sync.snaps.has(m.parent);
+    const canon = stale ? mergeShared(Sync.snaps.get(m.parent), prev.data, m.data) : m.data;
+    const mine = shared(), joining = Sync.joining;
+    // this phone's unsent changes go on top; with nothing agreed yet (just joined, or first run), the shared night is taken as it is
+    const base = prev ? prev.data : echo ? m.data : null, next = joining || !base ? canon : mergeShared(base, canon, mine);
+    setCanon(m.id, canon, m.v);
+    // what's on the relay now is missing something that was merged here. Its sender fixes that right away; the others wait a moment in case it does.
+    Sync.force = stale && !same(canon, m.data);
+    if (!same(next, mine)) applyRemote(JSON.parse(JSON.stringify(next))); // a copy: the live night gets edited in place, the agreed one must not
+    Sync.last = stable(canon);
+    if (Sync.force || stable(shared()) !== Sync.last) syncQueue(echo || !Sync.force ? 250 : 900 + randInt(1200));
   }
   function applyRemote(obj) {
     const old = N(), oldIds = new Set(old.rounds.map((r) => r.id)), joining = Sync.joining;
@@ -6209,7 +6497,6 @@ input, textarea { caret-color: var(--accent); }
     }
     Sync.applying = true;
     S.night = obj.night; if (obj.rules) S.houseRules = obj.rules;
-    Sync.v = obj.v; Sync.last = syncSnap();
     save(); Sync.applying = false;
     const n = N();
     if (form && (!n.pending || form.gameId !== n.pending.gameId)) form = null;
@@ -6239,21 +6526,26 @@ input, textarea { caret-color: var(--accent); }
     }
     renderAll();
   }
-  function syncQueue() { if (!S.sync || Sync.applying) return; clearTimeout(Sync.timer); Sync.timer = setTimeout(syncPush, 250); }
+  function syncQueue(ms = 250) { if (!S.sync || Sync.applying) return; clearTimeout(Sync.timer); Sync.timer = setTimeout(syncPush, ms); }
   async function syncPush() {
     if (!S.sync || !Sync.client || !Sync.client.connected) return;
     histPush(); musicPush();
-    const snap = syncSnap(); if (snap === Sync.last) return;
-    Sync.last = snap; Sync.v++;
-    const d = JSON.parse(snap);
-    Sync.client.publish(`${Sync.topic}/state`, await seal({ v: Sync.v, from: S.deviceId, night: d.night, rules: d.rules }), { retain: true, qos: 1 });
+    if (Sync.joining || Sync.inflight) return; // when our last message comes back, anything newer goes out
+    const snap = syncSnap(), d = JSON.parse(snap), sig = stable(d);
+    if (sig === Sync.last && !Sync.force) return;
+    const id = uid() + uid(), client = Sync.client, parent = Sync.canon?.id || null;
+    // no echo in a few seconds means it got lost: send again
+    Sync.inflight = { id, timer: setTimeout(() => { if (Sync.inflight?.id === id) { Sync.inflight = null; Sync.force = true; syncPush(); } }, 6000) };
+    Sync.force = false; Sync.v++;
+    const body = await seal({ v: Sync.v, from: S.deviceId, id, parent, night: d.night, rules: d.rules });
+    if (Sync.client === client) client.publish(`${Sync.topic}/state`, body, { retain: true, qos: 1 });
   }
   async function syncStart() {
     const tries = devSetting("pd.syncRelay") ? [1] : [1, 2, 3];
     for (const relay of tries) {
       const code = Array.from({ length: 6 }, () => CODE_ABC[randInt(CODE_ABC.length)]).join("") + relay;
       try {
-        Sync.v = 0; Sync.last = ""; Sync.joining = false;
+        syncReset(); Sync.joining = false;
         await syncConnect(code);
         S.sync = { code }; save(); await syncPush(); return code;
       } catch { /* try the next relay */ }
@@ -6263,12 +6555,12 @@ input, textarea { caret-color: var(--accent); }
   }
   async function syncJoin(raw) {
     const code = normCode(raw); if (!code) throw new Error("code");
-    Sync.v = 0; Sync.last = syncSnap(); Sync.joining = true; // never push this phone's night over the shared one
+    syncReset(); Sync.last = stable(shared()); Sync.joining = true; // never push this phone's night over the shared one
     await syncConnect(code);
     S.sync = { code }; save();
     setTimeout(() => { if (Sync.joining && S.sync?.code === code) { Sync.joining = false; toast("Connected, but no shared night was found for that code yet."); syncUI(); } }, 5000);
   }
-  function syncLeave() { syncDisconnect(); S.sync = null; save(); syncUI(); toast("This phone stopped syncing. The night stays here."); }
+  function syncLeave() { syncDisconnect(); syncReset(); S.sync = null; save(); syncUI(); toast("This phone stopped syncing. The night stays here."); }
   function syncUI() {
     const b = $("#syncBtn"); if (!b) return;
     const on = !!S.sync, n = Sync.peers.size;
@@ -6310,7 +6602,7 @@ input, textarea { caret-color: var(--accent); }
       <div class="muted" style="text-align:center">${Sync.status === "on" ? `Connected · ${n} phone${n === 1 ? "" : "s"} on this night` : Sync.status === "connecting" ? "Connecting…" : "Reconnecting… changes are saved here and sent when it's back."}</div>
       <div class="row" style="justify-content:center"><button class="btn primary" type="button" id="syncShare">Share invite link</button><button class="btn" type="button" id="syncCopy">Copy code</button></div>
       ${histToggleHTML()}
-      <div class="muted" style="font-size:.85rem">Others open the link, or tap 📡 Sync and enter the code. If two phones change something at the same moment, the last change wins, so let one person record each game.</div>
+      <div class="muted" style="font-size:.85rem">Others open the link, or tap 📡 Sync and enter the code. Anyone can record: changes made at the same moment, or while a phone was offline, are combined. If two phones change the very same thing, the later one counts.</div>
       <div class="row"><button class="btn ghost danger" type="button" id="syncLeaveBtn">Stop syncing on this phone</button></div>`;
   }
   $("#syncBtn").addEventListener("click", () => openSheet("sync"));
@@ -6336,8 +6628,9 @@ input, textarea { caret-color: var(--accent); }
   // reconnect on load if this phone was syncing, and retry when the connection comes back
   function syncResume() {
     if (!S.sync || Sync.client) return;
-    Sync.v = 0; Sync.last = ""; // the shared night is taken if it's newer than ours; otherwise ours goes out
-    syncConnect(S.sync.code).then(() => setTimeout(syncPush, 1500)).catch(() => { Sync.status = "reconnecting"; syncUI(); });
+    // pick up from the night the phones last agreed on: the relay's copy arrives first, then our unsent changes go on top
+    const code = S.sync.code; syncReset(code); if (Sync.canon) Sync.last = stable(Sync.canon.data);
+    syncConnect(code).then(() => setTimeout(() => { if (!Sync.heard) Sync.force = true; syncPush(); }, 1500)).catch(() => { Sync.status = "reconnecting"; syncUI(); });
   }
   window.addEventListener("online", syncResume);
   setInterval(() => { if (S.sync && !Sync.client) syncResume(); }, 20000);
@@ -6405,8 +6698,8 @@ input, textarea { caret-color: var(--accent); }
   async function unpackNight(str) {
     const kind = str[0], bytes = unb64u(str.slice(1));
     const raw = kind === "z" ? new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()) : bytes;
-    const night = JSON.parse(new TextDecoder().decode(raw));
-    if (!night || !Array.isArray(night.players) || !Array.isArray(night.rounds)) throw new Error("bad");
+    const night = cleanNight(JSON.parse(new TextDecoder().decode(raw)));
+    if (!night) throw new Error("bad");
     return night;
   }
   let incomingNight = null;
@@ -7146,18 +7439,28 @@ input, textarea { caret-color: var(--accent); }
     else body = `<div class="muted">Open your browser's menu and choose <b>Install app</b> or <b>Add to Home screen</b>. It works offline and updates itself from the site.</div>`;
     return `<div class="panel stack"><h3>Phone app</h3>${body}</div>`;
   }
-  const backupJSON = () => JSON.stringify({ app: "pour-decisions", version: 1, exported: Date.now(), archive: S.archive, night: S.night, tags: S.tags || {}, customThemes: S.customThemes || [] }, null, 1);
+  const BACKUP_SETTINGS = ["defaultShots", "winnerHalf", "wildSlices", "wildEnabled", "betStake", "streakBonus", "waterEvery"];
+  const backupJSON = () => JSON.stringify({ app: "pour-decisions", version: 1, exported: Date.now(), archive: S.archive, night: S.night, tags: S.tags || {}, customThemes: S.customThemes || [],
+    subGames: S.subGames || {}, houseRules: S.houseRules || [], themeMusic: S.themeMusic || {}, settings: Object.fromEntries(BACKUP_SETTINGS.filter((k) => S[k] !== undefined).map((k) => [k, S[k]])) }, null, 1);
   function importBackup(text) {
     try {
       const d = JSON.parse(text);
       if (d.app !== "pour-decisions" || !Array.isArray(d.archive)) throw new Error("bad");
       const have = new Set(S.archive.map((x) => x.id));
+      const newPhone = !S.archive.length && (N().sample || !N().started); // nothing of its own yet, so it takes the backup's settings too
       let added = 0;
-      d.archive.forEach((x) => { if (!have.has(x.id)) { S.archive.push(x); added++; } });
+      d.archive.forEach((raw) => { const x = raw && raw.id && cleanNight(raw); if (x && !have.has(x.id)) { S.archive.push(x); have.add(x.id); added++; } });
+      S.archiveGone = goneNights().filter((id) => !have.has(id)); // a restored night isn't deleted anymore
+      if (d.subGames && typeof d.subGames === "object") Object.entries(d.subGames).forEach(([k, l]) => { if (/^[a-z0-9]+$/.test(k) && Array.isArray(l) && !(S.subGames || {})[k]) (S.subGames = S.subGames || {})[k] = l.filter((x) => typeof x === "string").map((x) => x.slice(0, 80)); });
+      if (d.themeMusic && typeof d.themeMusic === "object") mergeMusic({ music: d.themeMusic }, false);
+      if (newPhone) {
+        const rules = cleanRules(d.houseRules); if (rules && rules.length) S.houseRules = rules;
+        BACKUP_SETTINGS.forEach((k) => { const v = (d.settings || {})[k]; if (typeof v === (k === "wildEnabled" ? "object" : k === "winnerHalf" ? "boolean" : "number") && v !== null) S[k] = v; });
+      }
       if (d.tags && typeof d.tags === "object") S.tags = Object.assign({}, d.tags, S.tags || {});
       if (Array.isArray(d.customThemes)) { const mine = new Set((S.customThemes || []).map((t) => t.id)); S.customThemes = [...(S.customThemes || []), ...d.customThemes.filter((t) => t && !mine.has(t.id))]; applySkin(); }
       S.archive.sort((a, b) => (a.started || a.created) - (b.started || b.created));
-      if (d.night && d.night.started && !have.has(d.night.id) && d.night.id !== S.night.id && (!S.night.started || S.night.sample)) S.night = d.night;
+      if (d.night && d.night.started && !have.has(d.night.id) && d.night.id !== S.night.id && (!S.night.started || S.night.sample)) { const nt = cleanNight(d.night); if (nt) { S.night = nt; form = null; } }
       save(); renderAll(); toast(`Restored ${added} night${added === 1 ? "" : "s"}`);
     } catch { toast("That doesn't look like a Pour Decisions backup"); }
   }
@@ -7239,6 +7542,8 @@ input, textarea { caret-color: var(--accent); }
       if (S.tilt) { await Tilt.start(true); if (!Tilt.on) toast("This phone didn't allow motion access, so the drinks stay put"); else toast("Tilt your phone 🍹"); } else Tilt.stop();
     } else if (b.id === "animArtBtn") {
       S.animArt = S.animArt === false; save(); applyStillArt(); renderHistory();
+    } else if (b.id === "awakeBtn") {
+      S.keepAwake = S.keepAwake === false; save(); Awake.check(); renderHistory();
     } else if (b.id === "prevOnBtn") {
       S.prevOn = S.prevOn === false; save(); renderHistory(); if (S.prevOn) previouslyOn(true);
     } else if (b.id === "confettiBtn") {
@@ -7293,7 +7598,7 @@ input, textarea { caret-color: var(--accent); }
   $("#openRng").addEventListener("click", openRng);
   $("#closeRng").addEventListener("click", closeRng);
   $("#rng").addEventListener("click", (e) => { if (e.target.id === "rng") closeRng(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (!$("#sheet").hidden) closeSheet(); if (!$("#logGame").hidden) closeLog(); if (!$("#rng").hidden) closeRng(); if (!$("#pour").hidden) { pourSkip = true; $("#pour").hidden = true; } if (celebSkip) celebSkip(); } });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (!$("#sheet").hidden) closeSheet(); if (!$("#logGame").hidden) closeLog(); if (!$("#rng").hidden) closeRng(); if (!$("#pour").hidden) closePour(); if (celebSkip) celebSkip(); } });
   $("#rngMode").addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (!b || rolling) return; rngMode = b.dataset.mode; buildStage(); });
   $("#rngPresets").addEventListener("click", (e) => {
     const b = e.target.closest("[data-pmin]"); if (!b || rolling) return;
@@ -7349,10 +7654,57 @@ input, textarea { caret-color: var(--accent); }
     rolling = false; $("#rngGo").disabled = false;
   });
 
+  // ---------- Dialogs: focus and scrolling ----------
+  // While a window is open, Tab stays inside it and the page behind doesn't scroll. Closing it puts focus back.
+  {
+    const layers = $$(".overlay"), back = new Map();
+    const top = () => layers.filter((o) => !o.hidden).pop();
+    const seen = (o) => {
+      const dlg = o.querySelector('[role="dialog"]');
+      if (!o.hidden && dlg && !back.has(o)) {
+        const a = document.activeElement; back.set(o, o.contains(a) ? null : a);
+        dlg.tabIndex = -1; if (!o.contains(a)) dlg.focus({ preventScroll: true });
+      } else if (o.hidden && back.has(o)) {
+        const a = back.get(o); back.delete(o);
+        if (a && a.isConnected && !top() && (document.activeElement === document.body || o.contains(document.activeElement))) a.focus({ preventScroll: true });
+      }
+      document.documentElement.classList.toggle("has-dialog", layers.some((x) => !x.hidden && x.querySelector('[role="dialog"]')));
+    };
+    const mo = new MutationObserver((l) => new Set(l.map((x) => x.target)).forEach(seen));
+    layers.forEach((o) => mo.observe(o, { attributes: true, attributeFilter: ["hidden"] }));
+    document.addEventListener("keydown", (e) => {
+      const o = e.key === "Tab" && top(); if (!o) return;
+      const f = $$("button, input, select, textarea, summary, a[href]", o).filter((x) => !x.disabled && x.offsetParent); if (!f.length) return;
+      const a = document.activeElement, first = f[0], last = f[f.length - 1];
+      if (e.shiftKey ? a === first || !f.includes(a) : a === last || !o.contains(a)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    });
+  }
+
+  // ---------- Keep the screen on ----------
+  // During a night the screen stays awake, so nobody has to unlock the phone for every round. A phone nobody has
+  // touched for 10 minutes is let go to save its battery; TV mode stays on for as long as it's open.
+  const Awake = (() => {
+    let lock = null, asking = false, touched = Date.now();
+    const want = () => S.keepAwake !== false && !!N().started && !document.hidden && (document.documentElement.classList.contains("tv") || Date.now() - touched < 600000);
+    async function check() {
+      if (!navigator.wakeLock || asking) return;
+      if (!want()) { const l = lock; lock = null; if (l) l.release().catch(() => {}); return; }
+      if (lock) return;
+      asking = true;
+      try { const l = await navigator.wakeLock.request("screen"); lock = l; l.addEventListener("release", () => { if (lock === l) lock = null; }); } catch { /* low battery or not allowed */ }
+      asking = false;
+      if (lock && !want()) check();
+    }
+    document.addEventListener("pointerdown", () => { touched = Date.now(); check(); }, { passive: true });
+    document.addEventListener("visibilitychange", check);
+    setInterval(check, 30000);
+    return { check, can: !!navigator.wakeLock };
+  })();
+
   // ---------- Boot ----------
   function renderAll() {
     const n = N();
-    $("#endBtn").hidden = !n.started;
+    $("#endBtn").hidden = !n.started; Awake.check();
     const pending = n.pending ? 1 : 0;
     { const t = $("#tab-spin"); let bd = t.querySelector(".badge"); if (pending && !bd) { bd = document.createElement("span"); bd.className = "badge"; bd.textContent = "1"; t.append(bd); } else if (!pending && bd) bd.remove(); }
     if (S.tab === "setup") renderSetup();

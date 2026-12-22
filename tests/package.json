@@ -1,0 +1,8 @@
+{
+  "name": "pour-decisions-tests",
+  "private": true,
+  "description": "Browser tests for Pour Decisions. The app itself has no build step and doesn't need any of this.",
+  "type": "module",
+  "scripts": { "setup": "playwright install chromium", "test": "node --test --test-concurrency=3", "fuzz": "node fuzz.mjs" },
+  "devDependencies": { "aedes": "0.51.3", "mqtt": "5.10.1", "playwright": "^1.50.0", "websocket-stream": "5.5.2" }
+}
