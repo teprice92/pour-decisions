@@ -1,24 +1,19 @@
 # Hosting on Vercel with a database
 
-You need free accounts on Vercel, Supabase and Google Cloud. Menu names may differ slightly from what's written here.
+You need free accounts on Vercel and Google Cloud. The database (Supabase) is created from inside Vercel, which fills in its settings for you. Menu names may differ slightly from what's written here.
 
-## 1. Database (supabase.com)
+## 1. Site (vercel.com)
 
-1. Create a new project. Pick a region near you and save the database password somewhere safe. The app doesn't need it.
-2. Open **SQL Editor**, paste all of [`supabase/migrations/0001_history.sql`](../supabase/migrations/0001_history.sql), and tap **Run**. Run it only once.
-3. In the project's API settings, copy the **Project URL** and the **publishable** key (starts with `sb_publishable_`). Never use the secret key here.
-
-## 2. Site (vercel.com)
-
-1. **Add New → Project**, then import the `pour-decisions` repository. Leave the build settings alone.
-2. Under **Environment Variables**, add these for both Production and Preview:
-   - `SUPABASE_URL`: the Project URL
-   - `SUPABASE_PUBLISHABLE_KEY`: the publishable key
-   - `CRON_SECRET`: any long random text
-3. Deploy. If you add or change variables later, redeploy so they take effect.
-4. Open `/api/config` on the site. It should show your URL and publishable key. If it says `off`, it also says what's missing.
+1. **Add New → Project**, then import the `pour-decisions` repository. Leave the build settings alone and deploy.
 
 The version on `main` is the live site. Other branches get their own test address, listed under **Deployments**.
+
+## 2. Database (still in Vercel)
+
+1. In the project, open **Storage**, choose **Supabase**, and create a database on the free plan in a region near you. If it asks, connect it to this project for both Production and Preview.
+2. Open the new database in Supabase from there. In **SQL Editor**, paste all of [`supabase/migrations/0001_history.sql`](../supabase/migrations/0001_history.sql) and tap **Run**. Run it only once.
+3. Back in Vercel, go to **Deployments** and redeploy the branch you're testing, so it picks up the new settings.
+4. Open `/api/config` on that address. It should show a URL and a publishable key. If it says `off`, it also says what's missing. In that case add `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` yourself under **Settings → Environment Variables**, with the values from Supabase's API settings, then redeploy. Never use the secret key for these.
 
 ## 3. Google sign-in
 
