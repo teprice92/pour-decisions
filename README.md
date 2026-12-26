@@ -113,6 +113,10 @@ Tap **♪ Music** in the header to turn on background music. Each theme has its 
 
 Everything is saved automatically in the browser you use (localStorage). Use **History → Backup** to copy or download a backup and restore it on another device. A backup holds every night, your tags, themes, mini-game lists and music links. On a phone with no nights of its own, it also brings your house rules and game settings. Photos and the ElevenLabs key stay on the phone. If a phone runs out of storage, the app warns you instead of losing the night quietly.
 
+### Online backup
+
+When the app is hosted on Vercel with a database, **History → ☁️ Online backup** lets you sign in with Google. Every past night is then saved to your account and shows up on any phone you sign in on, even if the phones are never on at the same time. Nights deleted on one phone are deleted on the others, and **Deleted nights** brings them back. You don't need an account to play, and it all still works offline. On GitHub Pages the panel doesn't appear. Setup is in [docs/hosting.md](docs/hosting.md).
+
 ## Install on your phone
 
 Pour Decisions is a progressive web app, so you can install it from the live site and it works offline.
@@ -134,4 +138,6 @@ The app needs no build step, but there are browser tests in `tests/` (Node 20 or
 cd tests && npm install && npm run setup && npm test
 ```
 
-They cover recording and scoring, sitting out, links and backups, every tab on phone and desktop, offline use, and live sync between two phones through a relay that runs on your computer. `npm run fuzz` has three synced phones do random things at once and checks they end up the same. Set `PD_CHROME` to use a Chromium you already have.
+`sh supabase/tests/run.sh` checks the database rules on a local Postgres.
+
+They cover online backup, recording and scoring, sitting out, links and backups, every tab on phone and desktop, offline use, and live sync between two phones through a relay that runs on your computer. `npm run fuzz` has three synced phones do random things at once and checks they end up the same. Set `PD_CHROME` to use a Chromium you already have.

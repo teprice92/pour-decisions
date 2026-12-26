@@ -2676,6 +2676,7 @@ html.has-dialog { overflow: hidden; }
       saveFailed = true;
     }
     if (S.sync && window.pdSyncReady) syncQueue(); // the sync module loads after the first saves
+    if (window.pdCloudReady) cloudQueue();
   }
 
   // Nights and rules that come from outside this phone (links, live sync, backups) go through cleanNight before they
@@ -6638,6 +6639,197 @@ html.has-dialog { overflow: hidden; }
   setInterval(() => { if (S.sync && !Sync.client) syncResume(); }, 20000);
   window.pdSyncReady = true;
 
+  // ---------- Online backup: past nights in a database, behind a sign-in ----------
+  // Only on a host with /api/config (Vercel); on GitHub Pages and in the Claude preview all of this stays hidden.
+  // This phone's own copy stays the one the app uses, so it all works offline. cloudSync() compares it with the
+  // database and evens them out, by night id. pd.cloud remembers, for each night, the database rev and a fingerprint of
+  // what this phone last agreed on ([rev, sig], or [rev, "", 1] for a deleted one), which shows which side changed.
+  // If both did, the copy with more rounds wins, as in live sync. A night that's just missing from this phone is
+  // fetched again: only one in S.archiveGone was deleted on purpose. Database rules: supabase/migrations.
+  const CLOUD_JS = "vendor/supabase-2.121.0.js", CLOUD_STORE = "pd.cloud", CLOUD_AUTH = "pd.auth";
+  const Cloud = { sb: null, on: false, user: null, state: "idle", msg: "", busy: false, again: false, timer: null, sig: "", bin: [], binOpen: false, binList: null };
+  const cloudMem = () => { try { return Object.assign({ nights: {} }, JSON.parse(lsGet(CLOUD_STORE) || "{}")); } catch { return { nights: {} }; } };
+  const cloudSig = (x) => { const t = stable(x); let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
+  // the database refuses NUL characters and half an emoji (left by cutting a long name short)
+  const cloudData = (x) => JSON.parse(JSON.stringify(x, (k, v) => (typeof v === "string" ? v.replace(/\0/g, "").replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length > 1 ? m : "")) : v)));
+  function cloudLoad(cfg) {
+    if (Cloud.sb) return Promise.resolve(Cloud.sb);
+    return Cloud.loading = Cloud.loading || new Promise((res, rej) => {
+      const sc = document.createElement("script"); sc.src = CLOUD_JS;
+      sc.onload = () => {
+        Cloud.sb = window.supabase.createClient(cfg.url, cfg.key, { auth: { flowType: "pkce", storageKey: CLOUD_AUTH, detectSessionInUrl: true } });
+        Cloud.sb.auth.onAuthStateChange((ev, session) => setTimeout(() => cloudUser(ev, session), 0)); // not inside the callback: the library holds a lock there
+        res(Cloud.sb);
+      };
+      sc.onerror = () => { sc.remove(); Cloud.loading = null; rej(new Error("offline")); };
+      document.head.appendChild(sc);
+    });
+  }
+  async function cloudStart() {
+    if (embedded || location.protocol === "file:" || /(\.github\.io|claude\.ai|claudeusercontent\.com)$/.test(location.hostname)) return;
+    let cfg = null;
+    try { const r = await fetch("api/config", { cache: "no-store" }); if (r.ok) { cfg = await r.json(); if (cfg.url) lsSet("pd.cloudCfg", JSON.stringify({ url: cfg.url, key: cfg.key })); } }
+    catch { try { cfg = JSON.parse(lsGet("pd.cloudCfg")); } catch { /* never been online here */ } }
+    if (!cfg || !cfg.url) return;
+    Cloud.on = true; Cloud.cfg = cfg; cloudUI();
+    const q = new URLSearchParams(location.search);
+    if (q.has("error")) { // sign-in was cancelled or refused
+      toast("Sign-in didn't finish. " + (q.get("error") === "access_denied" ? "Try again when you're ready." : String(q.get("error_description") || "").slice(0, 120)), 5000);
+      try { history.replaceState(null, "", location.pathname + location.hash); } catch { /* ignore */ }
+    }
+    if (!q.has("code") && !lsGet(CLOUD_AUTH)) return;
+    try {
+      const sb = await cloudLoad(cfg), { data } = await sb.auth.getSession();
+      if (q.has("code") && !data.session) { // usually opened in a different browser from the one that started signing in
+        toast("Sign-in didn't finish. Tap Continue with Google again in this window.", 5000);
+        history.replaceState(null, "", location.pathname + location.hash);
+      }
+    } catch { /* retried when back online */ }
+  }
+  function cloudUser(ev, session) {
+    const was = Cloud.user?.id; Cloud.user = session?.user || null;
+    if (!Cloud.user) { Cloud.state = "idle"; Cloud.bin = []; Cloud.binList = null; return cloudUI(); }
+    const mem = cloudMem();
+    // someone else signed in on this phone: ask before its nights go into their account
+    if (mem.uid && mem.uid !== Cloud.user.id && S.archive.length) { Cloud.state = "ask"; return cloudUI(); }
+    if (mem.uid !== Cloud.user.id) lsSet(CLOUD_STORE, JSON.stringify({ uid: Cloud.user.id, nights: {} }));
+    if (was !== Cloud.user.id) cloudSync(); else cloudUI();
+  }
+  function cloudQueue(ms = 2500) {
+    if (!Cloud.user || Cloud.state === "ask") return;
+    clearTimeout(Cloud.timer); Cloud.timer = setTimeout(() => { if (histSig() !== Cloud.sig) cloudSync(); }, ms);
+  }
+  async function cloudSync() {
+    if (!Cloud.sb || !Cloud.user || Cloud.state === "ask") return;
+    if (Cloud.busy) { Cloud.again = true; return; }
+    Cloud.busy = true; Cloud.again = false; Cloud.state = "busy"; cloudUI();
+    const uid0 = Cloud.user.id, sb = Cloud.sb, mem = cloudMem(), B = mem.nights;
+    const gone = () => Cloud.user?.id !== uid0; // signed out halfway: stop
+    const ask = async (q) => { const { data, error } = await q; if (error) throw error; if (gone()) throw new Error("signed out"); return data; };
+    const keep = () => lsSet(CLOUD_STORE, JSON.stringify(mem));
+    const local = (id) => S.archive.find((x) => x.id === id), isGone = (id) => goneNights().includes(id);
+    const agree = (id, rev, sig) => { B[id] = [rev, sig]; };
+    let failed = 0, added = 0, removed = 0;
+    const push = async (id, base) => {
+      const nt = local(id); if (!nt) return;
+      const sig = cloudSig(nt);
+      try {
+        const rev = await ask(sb.rpc("save_night", { p_crew: mem.crew, p_id: id, p_data: cloudData(nt), p_base: base }));
+        if (rev) agree(id, rev, sig); else Cloud.again = true; // another phone got there first: compare again
+      } catch (e) { if (!e.code || gone()) throw e; failed++; } // the database refused this one night: carry on with the rest
+    };
+    try {
+      if (mem.uid !== uid0) throw new Error("signed out");
+      mem.crew = await ask(sb.rpc("my_crew"));
+      const rows = [];
+      for (let from = 0; ; from += 1000) {
+        const part = await ask(sb.from("nights").select("id,rev,deleted_at").eq("crew_id", mem.crew).order("id").range(from, from + 999));
+        rows.push(...part); if (part.length < 1000) break;
+      }
+      const there = new Set(rows.map((r) => r.id)), fetchIds = [], dels = [], pushes = [];
+      rows.forEach((r) => {
+        const b = B[r.id], mine = local(r.id);
+        if (r.id === N().id) return; // still being played on this phone
+        if (r.deleted_at) {
+          if (mine && b && b[2]) pushes.push([r.id, r.rev]); // this phone brought it back
+          else {
+            if (mine) { S.archive = S.archive.filter((x) => x !== mine); removed++; }
+            if (!isGone(r.id)) goneNights().push(r.id);
+            B[r.id] = [r.rev, "", 1];
+          }
+        } else if (!mine && isGone(r.id)) {
+          if (b && b[2]) { S.archiveGone = goneNights().filter((x) => x !== r.id); fetchIds.push(r.id); } // brought back on another phone
+          else dels.push([r.id, r.rev]);
+        } else if (!mine || !b || b[0] !== r.rev) fetchIds.push(r.id);
+        else if (b[1] !== cloudSig(mine)) pushes.push([r.id, r.rev]);
+      });
+      S.archive.forEach((x) => { if (!there.has(x.id)) pushes.push([x.id, 0]); });
+      for (let i = 0; i < fetchIds.length; i += 20) {
+        const got = await ask(sb.from("nights").select("id,rev,data").eq("crew_id", mem.crew).is("deleted_at", null).in("id", fetchIds.slice(i, i + 20)));
+        got.forEach((r) => {
+          const nt = cleanNight(r.data), mine = local(r.id), b = B[r.id];
+          if (!nt || nt.id !== r.id || isGone(r.id) || r.id === N().id) return; // deleted or reopened here meanwhile: next time
+          const sig = cloudSig(nt);
+          if (!mine) { S.archive.push(nt); added++; }
+          else if (cloudSig(mine) !== sig) {
+            if ((!b || b[1] !== cloudSig(mine)) && mine.rounds.length > nt.rounds.length) { pushes.push([r.id, r.rev]); return; }
+            S.archive[S.archive.indexOf(mine)] = nt;
+          }
+          agree(r.id, r.rev, sig);
+        });
+      }
+      if (added || removed || fetchIds.length) { S.archive.sort((a, b) => (a.started || a.created) - (b.started || b.created)); save(); }
+      keep();
+      for (const [id, rev] of dels) { const r = await ask(sb.rpc("delete_night", { p_crew: mem.crew, p_id: id, p_base: rev })); if (r) B[id] = [r, "", 1]; else Cloud.again = true; }
+      for (let i = 0; i < pushes.length; i += 4) { await Promise.all(pushes.slice(i, i + 4).map(([id, rev]) => push(id, rev))); keep(); }
+      Object.keys(B).forEach((id) => { if (!there.has(id) && !local(id)) delete B[id]; });
+      mem.at = Date.now(); mem.count = Object.values(B).filter((b) => !b[2]).length; keep();
+      Cloud.bin = Object.keys(B).filter((id) => B[id][2]);
+      Cloud.binList = null; if (Cloud.binOpen) cloudBin();
+      Cloud.sig = histSig();
+      Cloud.state = failed ? "error" : "ok"; Cloud.msg = failed ? `${failed} night${failed === 1 ? "" : "s"} couldn't be saved online. ${failed === 1 ? "It's" : "They're"} still on this phone.` : "";
+    } catch (e) {
+      if (!gone()) { keep(); Cloud.again = false; Cloud.state = "error"; Cloud.msg = navigator.onLine === false || !e.code ? "Can't reach the online backup right now. Your nights are safe on this phone and get sent later." : "The online backup had a problem. Your nights are safe on this phone."; }
+    }
+    Cloud.busy = false;
+    if (added || removed) {
+      renderWhenFree();
+      toast([added ? `Added ${added} past night${added === 1 ? "" : "s"}` : "", removed ? `${added ? "removed" : "Removed"} ${removed} deleted elsewhere` : ""].filter(Boolean).join(", ") + (added && !removed ? " from your online backup" : ""));
+    }
+    cloudUI();
+    if (Cloud.user && Cloud.user.id !== uid0) return cloudSync();
+    if (Cloud.again) { Cloud.again = false; clearTimeout(Cloud.timer); Cloud.timer = setTimeout(cloudSync, 1500); }
+  }
+  async function cloudBin() {
+    const { data, error } = await Cloud.sb.from("nights").select("id,data,deleted_at").eq("crew_id", cloudMem().crew).not("deleted_at", "is", null).order("deleted_at", { ascending: false }).limit(20);
+    Cloud.binList = error ? null : data.map((r) => cleanNight(r.data)).filter(Boolean); if (error) toast("Couldn't load the deleted nights");
+    cloudUI();
+  }
+  function cloudHTML() {
+    if (!Cloud.on) return "";
+    const head = `<h3>☁️ Online backup</h3>`;
+    // signed in, but the sign-in library hasn't loaded: either any moment now, or there's no connection
+    if (!Cloud.user && !Cloud.sb && lsGet(CLOUD_AUTH)) return head + `<div class="muted">You're signed in. ${navigator.onLine === false ? "Your nights are safe on this phone and get sent when you're back online." : "Connecting…"}</div>`;
+    if (!Cloud.user) return head + `<div class="muted">Sign in to save every past night to your account, so they survive a lost phone or a cleared browser and show up on your other phones. This phone's ${S.archive.length ? `${S.archive.length} past night${S.archive.length === 1 ? "" : "s"} get` : "nights get"} added too.</div>
+      <div class="row"><button class="btn primary" type="button" id="cloudIn">Continue with Google</button></div>
+      <div class="muted" style="font-size:.85rem">You don't need an account to play. Photos, settings and the ElevenLabs key stay on this phone. Whoever runs this site's database can read saved nights.</div>`;
+    const who = `<div class="muted">Signed in as <b>${esc(Cloud.user.email || "you")}</b></div>`, out = `<button class="btn ghost" type="button" id="cloudOut">Sign out</button>`;
+    if (Cloud.state === "ask") return head + who + `<div class="note">This phone's nights were backed up to a different account. Add its ${S.archive.length} past night${S.archive.length === 1 ? "" : "s"} to this one too?</div><div class="row"><button class="btn primary" type="button" id="cloudAdd">Add them to this account</button>${out}</div>`;
+    const m = cloudMem(), n = m.count || 0, t = m.at ? new Date(m.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+    return head + who + `<div id="cloudStatus" role="status">${Cloud.state === "busy" ? "Checking…" : Cloud.state === "error" ? esc(Cloud.msg) : `✓ ${n} past night${n === 1 ? "" : "s"} saved online`}</div>
+      <div class="muted" style="font-size:.85rem">${t ? `Last checked ${esc(t)}. ` : ""}Tonight is added when you end it.</div>
+      <div class="row"><button class="btn" type="button" id="cloudNow" ${Cloud.state === "busy" ? "disabled" : ""}>Check now</button>${out}</div>
+      ${Cloud.bin.length ? `<div class="row"><button class="btn small ghost" type="button" id="cloudBin" aria-expanded="${Cloud.binOpen}">Deleted nights</button></div>` : ""}
+      ${Cloud.binOpen && Cloud.bin.length ? (Cloud.binList ? `<ul class="auto-bk">${Cloud.binList.map((x) => `<li><span><b>${esc(new Date(x.started || x.created).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))}</b><br><span class="muted">${esc(x.players.map((p) => p.name).join(", "))} · ${((g) => `${g} game${g === 1 ? "" : "s"}`)(x.rounds.filter((r) => r.gameId).length)}</span></span><button class="btn small" type="button" data-cloudback="${x.id}">Bring back</button></li>`).join("")}</ul>` : `<div class="muted">Loading…</div>`) : ""}`;
+  }
+  // redrawn in place, so the rest of the History tab isn't touched while someone is tapping
+  function cloudUI() { const box = $("#cloudBox"); if (box) { box.innerHTML = cloudHTML(); box.hidden = !Cloud.on; } }
+  $("#view-history").addEventListener("click", async (e) => {
+    const b = e.target.closest("#cloudBox button"); if (!b) return;
+    if (b.id === "cloudIn") {
+      b.disabled = true; b.textContent = "Opening Google…";
+      try {
+        const { error } = await (await cloudLoad(Cloud.cfg)).auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin + location.pathname } });
+        if (error) throw error;
+      } catch { toast("Couldn't open the sign-in page. Check the internet connection and try again."); cloudUI(); }
+    } else if (b.id === "cloudOut") {
+      await Cloud.sb.auth.signOut({ scope: "local" }).catch(() => {}); toast("Signed out. Past nights stay on this phone too.");
+    } else if (b.id === "cloudAdd") {
+      lsSet(CLOUD_STORE, JSON.stringify({ uid: Cloud.user.id, nights: {} })); Cloud.state = "idle"; cloudSync();
+    } else if (b.id === "cloudNow") cloudSync();
+    else if (b.id === "cloudBin") { Cloud.binOpen = !Cloud.binOpen; cloudUI(); if (Cloud.binOpen && !Cloud.binList) cloudBin(); }
+    else if (b.dataset.cloudback) {
+      const nt = (Cloud.binList || []).find((x) => x.id === b.dataset.cloudback); if (!nt || S.archive.some((x) => x.id === nt.id)) return;
+      S.archiveGone = goneNights().filter((x) => x !== nt.id); S.archive.push(nt); S.archive.sort((x, y) => (x.started || x.created) - (y.started || y.created));
+      Cloud.binList = Cloud.binList.filter((x) => x !== nt); save(); renderHistory(); toast("Night brought back"); cloudSync();
+    }
+  });
+  const cloudWake = () => { if (!Cloud.on) return cloudStart(); if (Cloud.user) cloudSync(); else if (lsGet(CLOUD_AUTH) && !Cloud.sb) cloudLoad(Cloud.cfg).catch(() => {}); };
+  window.addEventListener("online", cloudWake);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - (cloudMem().at || 0) > 60000) cloudWake(); });
+  window.pdCloudReady = true;
+
+
 
   // ---------- Share the app ----------
   // An installed app has no address bar, so this hands friends the site link: the phone's share sheet,
@@ -7372,9 +7564,10 @@ html.has-dialog { overflow: hidden; }
               <button class="btn" type="button" id="endNew" ${n.started ? "" : "disabled"}>${endArm === "new" ? "Tap again to confirm" : "End night, new crew"}</button>
             </div>
           </div>
+          <div class="panel stack" id="cloudBox" ${Cloud.on ? "" : "hidden"}>${cloudHTML()}</div>
           <div class="panel stack">
             <h3>Backup</h3>
-            <div class="muted">Everything lives in this browser. Copy a backup to move it to another phone or keep it safe.</div>
+            <div class="muted">Everything lives in this browser${Cloud.user ? ", and past nights are saved online too" : ""}. Copy a backup to move it to another phone or keep it safe.</div>
             <div class="stack" style="gap:6px">
               <div class="eyebrow">🛟 Automatic backups</div>
               <div class="muted" style="font-size:.88rem">A backup is saved on this phone every time a night starts or ends, and the last ${AUTO_KEEP} are kept. Restoring one only adds back what's missing.</div>
@@ -7953,7 +8146,7 @@ html.has-dialog { overflow: hidden; }
   applySkin();
   setTab(S.tab || "setup");
   checkIncoming();
-  syncUI(); syncResume();
+  syncUI(); syncResume(); cloudStart();
   window.addEventListener("hashchange", checkIncoming);
 })();
 </script>

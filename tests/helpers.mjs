@@ -31,9 +31,11 @@ export const state = (n, over = {}) => ({ skin: "xbox", tab: "spin", sound: fals
 export const game = (id, gid, title, winner, drinks) => ({ id, ts: Date.now() - 5e6, gameId: gid, title, by: "a", spunBy: "a", winner, drinks, skin: "xbox" });
 
 // opens the app with a saved state; page.errors collects anything it throws
-export async function open(browser, url, saved, { local = {}, ...ctx } = {}) {
+// setup(context) runs before the page loads, for example to stand in for a server
+export async function open(browser, url, saved, { local = {}, setup, ...ctx } = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", reducedMotion: "reduce", ...ctx });
   await context.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
+  if (setup) await setup(context);
   const page = await context.newPage(); page.errors = [];
   page.on("pageerror", (e) => page.errors.push(e.message));
   await page.addInitScript(([s, l]) => {

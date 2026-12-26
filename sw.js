@@ -2,7 +2,7 @@
 // The page is network-first: online, you always get the latest version from the site;
 // offline (or on a slow connection), the last saved copy opens instead.
 // Bump VERSION when the list of app files below changes.
-const VERSION = "v11";
+const VERSION = "v12";
 const CATALOG_REV = 7; // matches CATALOG_REV in index.html
 const SHELL = `pd-shell-${VERSION}`;
 const FONTS = "pd-fonts";
@@ -104,6 +104,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.includes("/api/")) return; // server answers are never saved
 
   const scopePath = new URL(self.registration.scope).pathname;
   const isPage = req.mode === "navigate" || url.pathname === scopePath || url.pathname.endsWith("/index.html");
