@@ -1723,6 +1723,8 @@ html[data-skin="nintendo"] .pour-card .count { font-size: 34px; }
 .hist-filters select { width: 100%; }
 .sub-tag { display: inline-block; font-size: .78rem; font-weight: 700; padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--fg); vertical-align: 1px; }
 .sub-pick .lib-chip button { padding-right: 12px; }
+.auto-bk { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.auto-bk li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); font-size: .9rem; }
 .prev-on { display: grid; gap: 12px; }
 .prev-line { display: flex; gap: 10px; align-items: baseline; font-size: 1.1rem; animation: prevIn .6s ease-out both; }
 .prev-line:first-child { display: block; font-size: 1.15rem; }
@@ -4429,7 +4431,7 @@ html.has-dialog { overflow: hidden; }
       const first = !n.started;
       if (!n.started) n.started = Date.now();
       save(); setTab("spin");
-      if (first) previouslyOn();
+      if (first) { backupOnStart(); previouslyOn(); }
     }
   });
 
@@ -6825,7 +6827,7 @@ html.has-dialog { overflow: hidden; }
       r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
     }));
     const run = async (mode, fn) => { const db = await open(); return new Promise((res, rej) => { const t = db.transaction("photos", mode), q = fn(t.objectStore("photos")); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
-    return { put: (k, v) => run("readwrite", (st) => st.put(v, k)), get: (k) => run("readonly", (st) => st.get(k)), del: (k) => run("readwrite", (st) => st.delete(k)) };
+    return { keys: () => run("readonly", (st) => st.getAllKeys()), put: (k, v) => run("readwrite", (st) => st.put(v, k)), get: (k) => run("readonly", (st) => st.get(k)), del: (k) => run("readwrite", (st) => st.delete(k)) };
   })();
   const photoURLs = new Map();
   async function photoURL(id) {
@@ -7224,6 +7226,7 @@ html.has-dialog { overflow: hidden; }
       : [mkPlayer("Player 1", [], per), mkPlayer("Player 2", [], per)];
     S.night = newNight(players); S.night.perPlayer = per; form = null;
     dropPics(old);
+    backupOnStart(); // the night that just ended is now safe in a backup too
     if (mode === "same") {
       // same lineup, fresh wheel: every game is back on, shots and turns start over
       S.night.pool = old.pool; S.night.started = Date.now();
@@ -7372,6 +7375,12 @@ html.has-dialog { overflow: hidden; }
           <div class="panel stack">
             <h3>Backup</h3>
             <div class="muted">Everything lives in this browser. Copy a backup to move it to another phone or keep it safe.</div>
+            <div class="stack" style="gap:6px">
+              <div class="eyebrow">🛟 Automatic backups</div>
+              <div class="muted" style="font-size:.88rem">A backup is saved on this phone every time a night starts or ends, and the last ${AUTO_KEEP} are kept. Restoring one only adds back what's missing.</div>
+              <div id="autoBackups"><div class="muted" style="font-size:.85rem">Loading…</div></div>
+              <label class="sync-hist"><input type="checkbox" id="backupFileChk" ${S.backupFile ? "checked" : ""}><span>Also download a backup file each time<br><span class="muted" style="font-size:.85rem">Saved to your Downloads or Files, so it's safe even if the browser clears this app's data.</span></span></label>
+            </div>
             <div class="row">
               <button class="btn" type="button" id="copyBackup">Copy backup</button>
               <button class="btn" type="button" id="dlBackup">Download file</button>
@@ -7417,6 +7426,7 @@ html.has-dialog { overflow: hidden; }
           </div>
         </div>
       </div>`;
+    fillAutoBackups();
   }
   function settingRow(label, key, opts, cur) {
     return `<div class="stack" style="gap:6px"><div class="eyebrow">${label}</div><div class="seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-set="${key}" data-val="${v}" aria-pressed="${cur === v}">${l}</button>`).join("")}</div></div>`;
@@ -7442,6 +7452,48 @@ html.has-dialog { overflow: hidden; }
   const BACKUP_SETTINGS = ["defaultShots", "winnerHalf", "wildSlices", "wildEnabled", "betStake", "streakBonus", "waterEvery"];
   const backupJSON = () => JSON.stringify({ app: "pour-decisions", version: 1, exported: Date.now(), archive: S.archive, night: S.night, tags: S.tags || {}, customThemes: S.customThemes || [],
     subGames: S.subGames || {}, houseRules: S.houseRules || [], themeMusic: S.themeMusic || {}, settings: Object.fromEntries(BACKUP_SETTINGS.filter((k) => S[k] !== undefined).map((k) => [k, S[k]])) }, null, 1);
+  // ---------- Automatic backups ----------
+  // Every time a night starts, a full backup (the same as Download file) is saved on this phone in IndexedDB, apart
+  // from the main save, and the last AUTO_KEEP are kept. History → Backup lists them to restore (restoring only adds
+  // what's missing, like any backup). S.backupFile also downloads a file each time, which survives the browser
+  // clearing the site's data. The browser is asked to keep this site's storage (navigator.storage.persist).
+  const AUTO_KEEP = 10;
+  function downloadBackup() {
+    const url = URL.createObjectURL(new Blob([backupJSON()], { type: "application/json" }));
+    const a = document.createElement("a"); a.href = url; a.download = `pour-decisions-${new Date().toISOString().slice(0, 16).replace("T", "-").replace(":", "")}.json`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  async function autoBackup() {
+    const n = N(), sig = S.archive.length + "|" + S.archive.reduce((a, x) => a + x.rounds.length, 0) + "|" + n.id + "|" + n.rounds.length;
+    if (!S.archive.length && !n.rounds.length) return; // nothing to lose yet
+    if (S.backupSig === sig) return; // the same as the last automatic backup
+    try {
+      await PhotoDB.put("backup_" + Date.now(), backupJSON());
+      const keys = (await PhotoDB.keys()).filter((k) => /^backup_\d+$/.test(k)).sort();
+      for (const k of keys.slice(0, Math.max(0, keys.length - AUTO_KEEP))) await PhotoDB.del(k);
+      S.backupSig = sig; S.lastBackup = Date.now(); save();
+      if (S.tab === "history") fillAutoBackups();
+    } catch { /* no IndexedDB here: the manual backup still works */ }
+  }
+  // the file is downloaded straight from the tap that starts the night, since browsers only allow downloads from a tap
+  function backupOnStart() { if (S.backupFile && (S.archive.length || N().rounds.length)) { try { downloadBackup(); } catch { /* download blocked */ } } autoBackup(); }
+  async function fillAutoBackups() {
+    const box = $("#autoBackups"); if (!box) return;
+    let list = [];
+    try {
+      const keys = (await PhotoDB.keys()).filter((k) => /^backup_\d+$/.test(k)).sort().reverse();
+      for (const k of keys) { try { const d = JSON.parse(await PhotoDB.get(k)); list.push({ k, ts: +k.slice(7), nights: (d.archive || []).length, tonight: d.night && d.night.started ? (d.night.rounds || []).filter((r) => r.gameId).length : 0 }); } catch { /* unreadable: skip */ } }
+    } catch { box.innerHTML = `<div class="muted" style="font-size:.85rem">Automatic backups aren't available in this browser. Use Download file instead.</div>`; return; }
+    box.innerHTML = list.length ? `<ul class="auto-bk">${list.map((x) => `<li><span><b>${esc(new Date(x.ts).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</b><br><span class="muted">${x.nights} past night${x.nights === 1 ? "" : "s"}${x.tonight ? ` + ${x.tonight} game${x.tonight === 1 ? "" : "s"} that night` : ""}</span></span>
+      <span class="row" style="gap:6px"><button class="btn small" type="button" data-bkrestore="${x.k}">Restore</button><button class="btn small ghost" type="button" data-bkdl="${x.k}" aria-label="Download this backup">⬇</button></span></li>`).join("")}</ul>`
+      : `<div class="muted" style="font-size:.85rem">None yet. The first one is saved when you start your next night.</div>`;
+  }
+  $("#view-history").addEventListener("change", (e) => {
+    if (e.target.id !== "backupFileChk") return;
+    S.backupFile = e.target.checked; save();
+    toast(S.backupFile ? "A backup file will download each time a night starts or ends" : "Backups stay on this phone only");
+  });
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then((p) => p || navigator.storage.persist()).catch(() => {}); } catch { /* not supported */ }
   function importBackup(text) {
     try {
       const d = JSON.parse(text);
@@ -7485,9 +7537,14 @@ html.has-dialog { overflow: hidden; }
       try { await navigator.clipboard.writeText(txt); toast("Backup copied"); }
       catch { const box = $("#importBox"); box.value = txt; box.select(); toast("Copy blocked here. The backup is selected in the box below."); }
     } else if (b.id === "dlBackup") {
-      const url = URL.createObjectURL(new Blob([backupJSON()], { type: "application/json" }));
-      const a = document.createElement("a"); a.href = url; a.download = `pour-decisions-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+      downloadBackup();
+    } else if (b.dataset.bkrestore || b.dataset.bkdl) {
+      const k = b.dataset.bkrestore || b.dataset.bkdl, txt = await PhotoDB.get(k).catch(() => null);
+      if (!txt) return toast("That backup couldn't be read");
+      if (b.dataset.bkrestore) return importBackup(txt);
+      const url = URL.createObjectURL(new Blob([txt], { type: "application/json" })), a = document.createElement("a");
+      a.href = url; a.download = `pour-decisions-${new Date(+k.slice(7)).toISOString().slice(0, 16).replace("T", "-").replace(":", "")}.json`;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
     } else if (b.id === "sendNight") {
       const url = location.href.split("#")[0] + "#night=" + (await packNight(N()));
       try {
