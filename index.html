@@ -1732,6 +1732,11 @@ html[data-skin="nintendo"] .pour-card .count { font-size: 34px; }
 @keyframes prevIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .prev-line { animation: none; } }
 .sync-hist { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.sort-list { display: grid; gap: 10px; max-height: 300px; overflow-y: auto; }
+.lib-chip button.solo { padding-right: 12px; }
+.party-row { align-items: end; }
+.party-row .field { flex: 1 1 180px; min-width: 0; }
+.party-row select { width: 100%; }
 .sync-hist input { width: auto; flex: none; margin-top: 4px; }
 .sync-code { font-family: var(--font-display); font-size: 2.6rem; letter-spacing: .18em; text-align: center; font-weight: 800; color: var(--accent); }
 #syncBtn.sync-live { border-color: var(--accent); color: var(--accent); }
@@ -2683,7 +2688,7 @@ html.has-dialog { overflow: hidden; }
   // are used. Ids, colors, emoji and numbers are put into the page as they are, so anything unexpected in them is
   // dropped here. Free text stays as written and is escaped where it's shown. Unknown fields are kept, so a phone on
   // an older version doesn't strip what a newer one added.
-  const ID_KEYS = new Set(["id", "pid", "gameId", "spunBy", "by", "winner", "pick", "a", "b", "champion", "rid", "skin", "console", "k", "mode", "art", "glass", "pool", "spinMode", "picSrc", "grudge", "broke"]);
+  const ID_KEYS = new Set(["id", "pid", "gameId", "spunBy", "by", "winner", "pick", "a", "b", "champion", "rid", "skin", "console", "k", "mode", "art", "glass", "pool", "spinMode", "picSrc", "grudge", "broke", "party"]);
   const NUM_KEYS = new Set(["amt", "amount", "ts", "created", "started", "ended", "edited", "turn", "dir", "perPlayer", "stake", "min", "max", "result"]);
   const TEXT_KEYS = new Set(["name", "title", "note", "sub", "nicks", "winLine", "drinkLine", "text", "game"]);
   function cleanVal(v, k) {
@@ -2731,6 +2736,21 @@ html.has-dialog { overflow: hidden; }
 
   // ---------- Derived data ----------
   const N = () => S.night;
+  let Parties = []; // shared parties the signed-in person is in (see "Parties"); empty for everyone else
+  const partyBy = (id) => Parties.find((p) => p.id === id);
+  const partyOf = (night) => (partyBy(night.party) ? night.party : ""); // "" = no party, or one this person isn't in
+  // which nights History and Stats show: "all", "" (no party) or a party. Follows tonight's party until one is picked.
+  const viewKey = () => (!Parties.length ? "all" : S.partyView === "all" || S.partyView === "" || partyBy(S.partyView) ? S.partyView : partyOf(N()) || "all");
+  // the night with each member's claimed names swapped for the one they go by, so their stats add up
+  function claimedNight(night) {
+    const p = partyBy(night.party); if (!p || !p.members.some((m) => m.names.length)) return night;
+    const as = new Map(), key = (t) => t.trim().toLowerCase(), used = new Set(night.players.map((x) => key(x.name)));
+    const me = viewKey() === "all" && Parties.map((x) => x.me?.names[0]).find(Boolean); // one name for yourself across parties
+    p.members.forEach((m) => { const to = (m === p.me && me) || m.names[0]; m.names.forEach((nm) => { if (key(nm) !== key(to)) as.set(key(nm), to); }); });
+    return { ...night, players: night.players.map((x) => { const to = as.get(key(x.name)); if (!to || used.has(key(to))) return x; used.add(key(to)); return { ...x, name: to }; }) };
+  }
+  const nightsIn = (key, tonight = true) => [...S.archive, ...(tonight && N().started ? [N()] : [])].filter((x) => key === "all" || partyOf(x) === key).map(claimedNight);
+  const nightsTonight = () => nightsIn(Parties.length ? partyOf(N()) : "all"); // trophies and recaps while playing: only this party's
   const playerById = (id, night = N()) => night.players.find((p) => p.id === id);
   const allGames = (night = N()) => night.players.flatMap((p) => p.games.filter((g) => g.title.trim()).map((g) => ({ id: g.id, title: g.title.trim(), by: p.id, console: g.console })));
   // only games that came off the wheel are crossed off; logged games never touch it
@@ -2784,7 +2804,7 @@ html.has-dialog { overflow: hidden; }
     return best;
   }
   // every game you've actually played, across all saved nights and tonight
-  function gameLibrary() {
+  function gameLibrary(nights = [...S.archive, N()]) {
     const m = new Map();
     const add = (night) => night.rounds.forEach((r) => {
       if (!r.gameId || !r.title) return;
@@ -2795,7 +2815,7 @@ html.has-dialog { overflow: hidden; }
       if (w) e.wins[w] = (e.wins[w] || 0) + 1;
       m.set(key, e);
     });
-    S.archive.forEach(add); add(N());
+    nights.forEach(add);
     return [...m.values()].sort((a, b) => b.plays - a.plays || b.last - a.last);
   }
   const winsText = (wins) => Object.entries(wins).sort((a, b) => b[1] - a[1]).map(([n, c]) => esc(n) + (c > 1 ? " ×" + c : "")).join(", ") || "<span class=\"muted\">no winner yet</span>";
@@ -4243,6 +4263,7 @@ html.has-dialog { overflow: hidden; }
           <button class="btn primary big" type="button" id="startNight">${n.started ? "Back to the wheel" : "Start the night"}</button>
         </div>
         ${n.sample ? `<div class="note" style="flex-basis:100%">This is an example lineup so you can see how it works. Rename the players and swap in your own games, or <button class="btn small ghost" type="button" id="clearSample">clear it out</button>.</div>` : ""}
+        ${partyRowHTML()}
       </div>
       ${libraryPanelHTML()}
       <div class="players-grid">
@@ -5993,8 +6014,8 @@ html.has-dialog { overflow: hidden; }
     { id: "regular", icon: "🍻", name: "Regular", desc: "Show up for 5 nights (saved nights plus tonight)", test: (st) => st.nights >= 5 },
     { id: "legend", icon: "🏆", name: "Legend", desc: "Win 50 games in total, counted across all nights", test: (st) => st.wins >= 50 },
   ];
-  const nightsForStats = () => [...S.archive, ...(N().started ? [N()] : [])];
-  function playerStats(nights = nightsForStats()) {
+  const nightsForStats = () => nightsIn(viewKey());
+  function playerStats(nights = nightsTonight()) {
     const m = {};
     nights.forEach((night) => {
       const t = totals(night);
@@ -6037,7 +6058,7 @@ html.has-dialog { overflow: hidden; }
     </details>`;
   }
   function trophyCaseHTML(legendOpen = false) {
-    const st = Object.values(playerStats()).sort((a, b) => b.wins - a.wins);
+    const st = Object.values(playerStats(nightsForStats())).sort((a, b) => b.wins - a.wins);
     if (!st.length) return `${trophyLegendHTML(st, true)}<div class="muted">Trophies show up here once you start playing.</div>`;
     return `${trophyLegendHTML(st, legendOpen)}<div class="trophy-grid">${st.map((x) => {
       const got = TROPHIES.filter((t) => t.test(x)).length;
@@ -6301,6 +6322,8 @@ html.has-dialog { overflow: hidden; }
   // S.archiveGone so the delete spreads instead of the night coming back. Per phone: S.syncHistory (on by default).
   const goneNights = () => (S.archiveGone = S.archiveGone || []);
   const histOn = () => S.syncHistory !== false;
+  // with parties, only tonight's party's nights (or, with no party, the ones in none) go to the other phones
+  const histShare = () => S.archive.filter((x) => partyOf(x) === partyOf(N()));
   const histSig = () => S.archive.map((x) => x.id + ":" + x.rounds.length).join(",") + "|" + goneNights().join(",");
   const HIST_MAX = 200000; // bytes after compression; public relays cap message size
   async function packBytes(obj) {
@@ -6327,9 +6350,9 @@ html.has-dialog { overflow: hidden; }
   }
   async function histPush() {
     if (!S.sync || !histOn() || !Sync.client || !Sync.client.connected) return;
-    const sig = histSig(); if (sig === Sync.histLast) return;
+    const sig = histSig() + "|" + partyOf(N()); if (sig === Sync.histLast) return;
     Sync.histLast = sig;
-    let nights = S.archive.slice(), msg;
+    let nights = histShare(), msg;
     for (;;) { // a huge History sends its newest nights only
       msg = await sealHist({ from: S.deviceId, nights, gone: goneNights().slice(-500) });
       if (msg.length <= HIST_MAX || nights.length <= 1) break;
@@ -6376,7 +6399,7 @@ html.has-dialog { overflow: hidden; }
   function mergeHistory(obj) {
     if (!obj || !Array.isArray(obj.nights)) return;
     const gone = goneNights(), before = histSig();
-    (obj.gone || []).forEach((id) => { if (!gone.includes(id)) gone.push(id); });
+    (obj.gone || []).forEach((id) => { if (!gone.includes(id) && !Cloud.known.has(id)) gone.push(id); }); // for nights that are online, the database decides
     if (gone.length > 500) gone.splice(0, gone.length - 500);
     S.archive = S.archive.filter((x) => !gone.includes(x.id));
     let added = 0;
@@ -6385,7 +6408,7 @@ html.has-dialog { overflow: hidden; }
       if (!nt || gone.includes(nt.id) || nt.id === S.night.id) return;
       const i = S.archive.findIndex((x) => x.id === nt.id);
       if (i < 0) { S.archive.push(nt); added++; }
-      else if (nt.rounds.length > S.archive[i].rounds.length) S.archive[i] = nt; // the copy with more rounds logged wins
+      else if (nt.rounds.length > S.archive[i].rounds.length) { if (S.archive[i].party) nt.party = S.archive[i].party; S.archive[i] = nt; } // the copy with more rounds logged wins
     });
     if (histSig() === before) return;
     S.archive.sort((a, b) => (a.started || a.created) - (b.started || b.created));
@@ -6643,14 +6666,15 @@ html.has-dialog { overflow: hidden; }
   // Only on a host with /api/config (Vercel); on GitHub Pages and in the Claude preview all of this stays hidden.
   // This phone's own copy stays the one the app uses, so it all works offline. cloudSync() compares it with the
   // database and evens them out, by night id. pd.cloud remembers, for each night, the database rev and a fingerprint of
-  // what this phone last agreed on ([rev, sig], or [rev, "", 1] for a deleted one), which shows which side changed.
+  // what this phone last agreed on ([rev, sig, 0, party], or [rev, "", 1, party] for a deleted one), which shows which side changed.
   // If both did, the copy with more rounds wins, as in live sync. A night that's just missing from this phone is
   // fetched again: only one in S.archiveGone was deleted on purpose. Database rules: supabase/migrations.
   const CLOUD_JS = "vendor/supabase-2.121.0.js", CLOUD_STORE = "pd.cloud", CLOUD_AUTH = "pd.auth";
-  const Cloud = { sb: null, on: false, user: null, state: "idle", msg: "", busy: false, again: false, timer: null, sig: "", bin: [], binOpen: false, binList: null };
+  const Cloud = { sb: null, on: false, user: null, state: "idle", msg: "", busy: false, again: false, timer: null, sig: "", bin: [], binOpen: false, binList: null, raw: null, uid: null, known: new Set() };
   const cloudMem = () => { try { return Object.assign({ nights: {} }, JSON.parse(lsGet(CLOUD_STORE) || "{}")); } catch { return { nights: {} }; } };
-  const cloudSig = (x) => { const t = stable(x); let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
+  const cloudSig = (x) => { const t = stable(Array.isArray(x) ? x : { ...x, party: undefined }); /* which party is tracked on its own */ let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
   // the database refuses NUL characters and half an emoji (left by cutting a long name short)
+  const cloudNow = () => histSig() + (partyOf(N()) && !rulesEdit ? cloudSig(houseRules()) : ""); // changes when there's something to send
   const cloudData = (x) => JSON.parse(JSON.stringify(x, (k, v) => (typeof v === "string" ? v.replace(/\0/g, "").replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length > 1 ? m : "")) : v)));
   function cloudLoad(cfg) {
     if (Cloud.sb) return Promise.resolve(Cloud.sb);
@@ -6671,7 +6695,7 @@ html.has-dialog { overflow: hidden; }
     try { const r = await fetch("api/config", { cache: "no-store" }); if (r.ok) { cfg = await r.json(); if (cfg.url) lsSet("pd.cloudCfg", JSON.stringify({ url: cfg.url, key: cfg.key })); } }
     catch { try { cfg = JSON.parse(lsGet("pd.cloudCfg")); } catch { /* never been online here */ } }
     if (!cfg || !cfg.url) return;
-    Cloud.on = true; Cloud.cfg = cfg; cloudUI();
+    Cloud.on = true; Cloud.cfg = cfg; cloudUI(); setTimeout(partyInvite, 0);
     const q = new URLSearchParams(location.search);
     if (q.has("error")) { // sign-in was cancelled or refused
       toast("Sign-in didn't finish. " + (q.get("error") === "access_denied" ? "Try again when you're ready." : String(q.get("error_description") || "").slice(0, 120)), 5000);
@@ -6688,16 +6712,17 @@ html.has-dialog { overflow: hidden; }
   }
   function cloudUser(ev, session) {
     const was = Cloud.user?.id; Cloud.user = session?.user || null;
-    if (!Cloud.user) { Cloud.state = "idle"; Cloud.bin = []; Cloud.binList = null; return cloudUI(); }
+    if (!Cloud.user) { Cloud.state = "idle"; Cloud.bin = []; Cloud.binList = null; Cloud.known = new Set(); if (Cloud.raw) { setParties([]); Cloud.raw = null; renderWhenFree(); } return cloudUI(); }
+    Cloud.uid = Cloud.user.id;
     const mem = cloudMem();
     // someone else signed in on this phone: ask before its nights go into their account
-    if (mem.uid && mem.uid !== Cloud.user.id && S.archive.length) { Cloud.state = "ask"; return cloudUI(); }
+    if (mem.uid && mem.uid !== Cloud.user.id && S.archive.length) { Cloud.state = "ask"; if (Cloud.raw) { setParties([]); Cloud.raw = null; } return cloudUI(); }
     if (mem.uid !== Cloud.user.id) lsSet(CLOUD_STORE, JSON.stringify({ uid: Cloud.user.id, nights: {} }));
     if (was !== Cloud.user.id) cloudSync(); else cloudUI();
   }
   function cloudQueue(ms = 2500) {
     if (!Cloud.user || Cloud.state === "ask") return;
-    clearTimeout(Cloud.timer); Cloud.timer = setTimeout(() => { if (histSig() !== Cloud.sig) cloudSync(); }, ms);
+    clearTimeout(Cloud.timer); Cloud.timer = setTimeout(() => { if (cloudNow() !== Cloud.sig) cloudSync(); }, ms);
   }
   async function cloudSync() {
     if (!Cloud.sb || !Cloud.user || Cloud.state === "ask") return;
@@ -6706,67 +6731,84 @@ html.has-dialog { overflow: hidden; }
     const uid0 = Cloud.user.id, sb = Cloud.sb, mem = cloudMem(), B = mem.nights;
     const gone = () => Cloud.user?.id !== uid0; // signed out halfway: stop
     const ask = async (q) => { const { data, error } = await q; if (error) throw error; if (gone()) throw new Error("signed out"); return data; };
-    const keep = () => lsSet(CLOUD_STORE, JSON.stringify(mem));
+    const keep = () => { mem.parties = Cloud.raw; lsSet(CLOUD_STORE, JSON.stringify(mem)); Cloud.known = new Set(Object.keys(B)); };
     const local = (id) => S.archive.find((x) => x.id === id), isGone = (id) => goneNights().includes(id);
-    const agree = (id, rev, sig) => { B[id] = [rev, sig]; };
+    const markGone = (id, r) => { if (!isGone(id)) goneNights().push(id); B[id] = [r.rev, "", 1, r.p]; };
     let failed = 0, added = 0, removed = 0;
-    const push = async (id, base) => {
+    const push = async (id, p, base) => {
       const nt = local(id); if (!nt) return;
       const sig = cloudSig(nt);
       try {
-        const rev = await ask(sb.rpc("save_night", { p_crew: mem.crew, p_id: id, p_data: cloudData(nt), p_base: base }));
-        if (rev) agree(id, rev, sig); else Cloud.again = true; // another phone got there first: compare again
+        const rev = await ask(sb.rpc("save_night", { p_party: p, p_id: id, p_data: cloudData(nt), p_base: base }));
+        if (rev) B[id] = [rev, sig, 0, p]; else Cloud.again = true; // another phone got there first: compare again
       } catch (e) { if (!e.code || gone()) throw e; failed++; } // the database refused this one night: carry on with the rest
     };
     try {
       if (mem.uid !== uid0) throw new Error("signed out");
-      mem.crew = await ask(sb.rpc("my_crew"));
-      const rows = [];
+      setParties(await ask(sb.rpc("my_parties")));
+      const self = Cloud.raw.find((p) => p.personal)?.id, mine = new Set(Cloud.raw.map((p) => p.id));
+      if (!self) throw new Error("no personal party");
+      const home = (x) => (mine.has(x.party) ? x.party : self); // where a night belongs: its party, or this person's own if they aren't in it
+      await partyRulesSync(mem, ask, sb);
+      const rows = new Map();
       for (let from = 0; ; from += 1000) {
-        const part = await ask(sb.from("nights").select("id,rev,deleted_at").eq("crew_id", mem.crew).order("id").range(from, from + 999));
-        rows.push(...part); if (part.length < 1000) break;
+        const part = await ask(sb.from("nights").select("party_id,id,rev,deleted_at").order("party_id").order("id").range(from, from + 999));
+        part.forEach((r) => { if (!mine.has(r.party_id)) return; const e = rows.get(r.id) || { live: [], dead: [] }; e[r.deleted_at ? "dead" : "live"].push({ p: r.party_id, rev: r.rev }); rows.set(r.id, e); });
+        if (part.length < 1000) break;
       }
-      const there = new Set(rows.map((r) => r.id)), fetchIds = [], dels = [], pushes = [];
-      rows.forEach((r) => {
-        const b = B[r.id], mine = local(r.id);
-        if (r.id === N().id) return; // still being played on this phone
-        if (r.deleted_at) {
-          if (mine && b && b[2]) pushes.push([r.id, r.rev]); // this phone brought it back
-          else {
-            if (mine) { S.archive = S.archive.filter((x) => x !== mine); removed++; }
-            if (!isGone(r.id)) goneNights().push(r.id);
-            B[r.id] = [r.rev, "", 1];
-          }
-        } else if (!mine && isGone(r.id)) {
-          if (b && b[2]) { S.archiveGone = goneNights().filter((x) => x !== r.id); fetchIds.push(r.id); } // brought back on another phone
-          else dels.push([r.id, r.rev]);
-        } else if (!mine || !b || b[0] !== r.rev) fetchIds.push(r.id);
-        else if (b[1] !== cloudSig(mine)) pushes.push([r.id, r.rev]);
+      const want = new Map(), dels = [], moves = [], pushes = [];
+      new Set([...rows.keys(), ...S.archive.map((x) => x.id)]).forEach((id) => {
+        if (id === N().id) return; // still being played on this phone
+        const { live, dead } = rows.get(id) || { live: [], dead: [] }, L = local(id), b = B[id], to = L ? home(L) : null;
+        if (!live.length) {
+          const d = L ? dead.find((x) => x.p === to) : dead[0];
+          if (!L) { if (d) markGone(id, d); }
+          else if (d && !(b && b[2])) { S.archive = S.archive.filter((x) => x !== L); removed++; markGone(id, d); } // deleted on another phone
+          else pushes.push([id, to, d ? d.rev : 0]); // new, or brought back on this phone
+          return;
+        }
+        const want1 = L ? to : b?.[3], r = live.find((x) => x.p === want1 && x.p !== self) || live.find((x) => x.p !== self) || live[0];
+        // one night in two places: the personal copy goes once it's in a party, and so does the one it was moved out of
+        live.forEach((o) => { if (o !== r && (o.p === self || (L && b && !b[2] && b[3] === o.p && to === r.p))) dels.push([id, o, true]); });
+        if (!L) {
+          if (isGone(id) && b && !b[2] && b[3] === r.p) dels.push([id, r]); // deleted on this phone
+          else { S.archiveGone = goneNights().filter((x) => x !== id); want.set(id, r); } // new here, or brought back on another phone
+        } else if (to !== r.p && (b ? !b[2] && b[3] === r.p : r.p === self)) moves.push([id, r, to]); // moved to another party on this phone
+        else if (!b || b[2] || b[0] !== r.rev || b[3] !== r.p) want.set(id, r);
+        else if (b[1] !== cloudSig(L)) pushes.push([id, r.p, r.rev]);
       });
-      S.archive.forEach((x) => { if (!there.has(x.id)) pushes.push([x.id, 0]); });
-      for (let i = 0; i < fetchIds.length; i += 20) {
-        const got = await ask(sb.from("nights").select("id,rev,data").eq("crew_id", mem.crew).is("deleted_at", null).in("id", fetchIds.slice(i, i + 20)));
+      const ids = [...want.keys()];
+      for (let i = 0; i < ids.length; i += 20) {
+        const got = await ask(sb.from("nights").select("party_id,id,rev,data").is("deleted_at", null).in("id", ids.slice(i, i + 20)));
         got.forEach((r) => {
-          const nt = cleanNight(r.data), mine = local(r.id), b = B[r.id];
+          if (want.get(r.id)?.p !== r.party_id) return;
+          const nt = cleanNight(r.data), L = local(r.id), b = B[r.id];
           if (!nt || nt.id !== r.id || isGone(r.id) || r.id === N().id) return; // deleted or reopened here meanwhile: next time
-          const sig = cloudSig(nt);
-          if (!mine) { S.archive.push(nt); added++; }
-          else if (cloudSig(mine) !== sig) {
-            if ((!b || b[1] !== cloudSig(mine)) && mine.rounds.length > nt.rounds.length) { pushes.push([r.id, r.rev]); return; }
-            S.archive[S.archive.indexOf(mine)] = nt;
+          if (r.party_id !== self) nt.party = r.party_id; // in the personal one, a party this person wasn't in stays noted, for if they join
+          const sig = cloudSig(nt), was = L && cloudSig(L);
+          if (!L) { S.archive.push(nt); added++; }
+          else {
+            if (nt.party) L.party = nt.party; else delete L.party;
+            if (was !== sig && (!b || b[1] !== was) && L.rounds.length > nt.rounds.length) { pushes.push([r.id, r.party_id, r.rev]); return; }
+            if (was !== sig) S.archive[S.archive.indexOf(L)] = nt;
           }
-          agree(r.id, r.rev, sig);
+          B[r.id] = [r.rev, sig, 0, r.party_id];
+          if (home(nt) !== r.party_id) Cloud.again = true;
         });
       }
-      if (added || removed || fetchIds.length) { S.archive.sort((a, b) => (a.started || a.created) - (b.started || b.created)); save(); }
+      if (added || removed || want.size) { S.archive.sort((a, b) => (a.started || a.created) - (b.started || b.created)); save(); }
       keep();
-      for (const [id, rev] of dels) { const r = await ask(sb.rpc("delete_night", { p_crew: mem.crew, p_id: id, p_base: rev })); if (r) B[id] = [r, "", 1]; else Cloud.again = true; }
-      for (let i = 0; i < pushes.length; i += 4) { await Promise.all(pushes.slice(i, i + 4).map(([id, rev]) => push(id, rev))); keep(); }
-      Object.keys(B).forEach((id) => { if (!there.has(id) && !local(id)) delete B[id]; });
+      for (const [id, r, spare] of dels) {
+        const rev = await ask(sb.rpc("delete_night", { p_party: r.p, p_id: id, p_base: r.rev }));
+        if (!rev) Cloud.again = true; else if (!spare) B[id] = [rev, "", 1, r.p];
+      }
+      for (const [id, r, to] of moves) { if (await ask(sb.rpc("move_night", { p_from: r.p, p_to: to, p_id: id, p_base: r.rev }))) delete B[id]; Cloud.again = true; } // then read it from its new place
+      for (let i = 0; i < pushes.length; i += 4) { await Promise.all(pushes.slice(i, i + 4).map((x) => push(...x))); keep(); }
+      Object.keys(B).forEach((id) => { if (!rows.has(id) && !local(id)) delete B[id]; });
       mem.at = Date.now(); mem.count = Object.values(B).filter((b) => !b[2]).length; keep();
       Cloud.bin = Object.keys(B).filter((id) => B[id][2]);
       Cloud.binList = null; if (Cloud.binOpen) cloudBin();
-      Cloud.sig = histSig();
+      Cloud.sig = cloudNow();
       Cloud.state = failed ? "error" : "ok"; Cloud.msg = failed ? `${failed} night${failed === 1 ? "" : "s"} couldn't be saved online. ${failed === 1 ? "It's" : "They're"} still on this phone.` : "";
     } catch (e) {
       if (!gone()) { keep(); Cloud.again = false; Cloud.state = "error"; Cloud.msg = navigator.onLine === false || !e.code ? "Can't reach the online backup right now. Your nights are safe on this phone and get sent later." : "The online backup had a problem. Your nights are safe on this phone."; }
@@ -6774,15 +6816,19 @@ html.has-dialog { overflow: hidden; }
     Cloud.busy = false;
     if (added || removed) {
       renderWhenFree();
-      toast([added ? `Added ${added} past night${added === 1 ? "" : "s"}` : "", removed ? `${added ? "removed" : "Removed"} ${removed} deleted elsewhere` : ""].filter(Boolean).join(", ") + (added && !removed ? " from your online backup" : ""));
+      toast([added ? `Added ${added} past night${added === 1 ? "" : "s"}` : "", removed ? `${added ? "removed" : "Removed"} ${removed} deleted elsewhere` : ""].filter(Boolean).join(", "));
     }
     cloudUI();
     if (Cloud.user && Cloud.user.id !== uid0) return cloudSync();
-    if (Cloud.again) { Cloud.again = false; clearTimeout(Cloud.timer); Cloud.timer = setTimeout(cloudSync, 1500); }
+    if (Cloud.again) { Cloud.again = false; clearTimeout(Cloud.timer2); Cloud.timer2 = setTimeout(() => { Cloud.timer2 = null; cloudSync(); }, 300); return; }
+    partyInvite();
   }
+  async function cloudSettled() { await cloudSync(); for (let i = 0; i < 100 && (Cloud.busy || Cloud.timer2); i++) await new Promise((r) => setTimeout(r, 100)); }
   async function cloudBin() {
-    const { data, error } = await Cloud.sb.from("nights").select("id,data,deleted_at").eq("crew_id", cloudMem().crew).not("deleted_at", "is", null).order("deleted_at", { ascending: false }).limit(20);
-    Cloud.binList = error ? null : data.map((r) => cleanNight(r.data)).filter(Boolean); if (error) toast("Couldn't load the deleted nights");
+    const { data, error } = await Cloud.sb.from("nights").select("party_id,id,data,deleted_at").not("deleted_at", "is", null).in("id", Cloud.bin.slice(-60)).order("deleted_at", { ascending: false }).limit(60);
+    const at = cloudMem().nights, shared = (id) => Parties.some((p) => p.id === id);
+    Cloud.binList = error ? null : data.filter((r) => at[r.id]?.[3] === r.party_id).slice(0, 20).map((r) => { const nt = cleanNight(r.data); if (nt && shared(r.party_id)) nt.party = r.party_id; return nt; }).filter(Boolean);
+    if (error) { Cloud.binOpen = false; toast("Couldn't load the deleted nights"); }
     cloudUI();
   }
   function cloudHTML() {
@@ -6791,7 +6837,7 @@ html.has-dialog { overflow: hidden; }
     // signed in, but the sign-in library hasn't loaded: either any moment now, or there's no connection
     if (!Cloud.user && !Cloud.sb && lsGet(CLOUD_AUTH)) return head + `<div class="muted">You're signed in. ${navigator.onLine === false ? "Your nights are safe on this phone and get sent when you're back online." : "Connecting…"}</div>`;
     if (!Cloud.user) return head + `<div class="muted">Sign in to save every past night to your account, so they survive a lost phone or a cleared browser and show up on your other phones. This phone's ${S.archive.length ? `${S.archive.length} past night${S.archive.length === 1 ? "" : "s"} get` : "nights get"} added too.</div>
-      <div class="row"><button class="btn primary" type="button" id="cloudIn">Continue with Google</button></div>
+      <div class="row"><button class="btn primary cloud-in" type="button" id="cloudIn">Continue with Google</button></div>
       <div class="muted" style="font-size:.85rem">You don't need an account to play. Photos, settings and the ElevenLabs key stay on this phone. Whoever runs this site's database can read saved nights.</div>`;
     const who = `<div class="muted">Signed in as <b>${esc(Cloud.user.email || "you")}</b></div>`, out = `<button class="btn ghost" type="button" id="cloudOut">Sign out</button>`;
     if (Cloud.state === "ask") return head + who + `<div class="note">This phone's nights were backed up to a different account. Add its ${S.archive.length} past night${S.archive.length === 1 ? "" : "s"} to this one too?</div><div class="row"><button class="btn primary" type="button" id="cloudAdd">Add them to this account</button>${out}</div>`;
@@ -6799,20 +6845,25 @@ html.has-dialog { overflow: hidden; }
     return head + who + `<div id="cloudStatus" role="status">${Cloud.state === "busy" ? "Checking…" : Cloud.state === "error" ? esc(Cloud.msg) : `✓ ${n} past night${n === 1 ? "" : "s"} saved online`}</div>
       <div class="muted" style="font-size:.85rem">${t ? `Last checked ${esc(t)}. ` : ""}Tonight is added when you end it.</div>
       <div class="row"><button class="btn" type="button" id="cloudNow" ${Cloud.state === "busy" ? "disabled" : ""}>Check now</button>${out}</div>
+      ${partyListHTML()}
       ${Cloud.bin.length ? `<div class="row"><button class="btn small ghost" type="button" id="cloudBin" aria-expanded="${Cloud.binOpen}">Deleted nights</button></div>` : ""}
-      ${Cloud.binOpen && Cloud.bin.length ? (Cloud.binList ? `<ul class="auto-bk">${Cloud.binList.map((x) => `<li><span><b>${esc(new Date(x.started || x.created).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))}</b><br><span class="muted">${esc(x.players.map((p) => p.name).join(", "))} · ${((g) => `${g} game${g === 1 ? "" : "s"}`)(x.rounds.filter((r) => r.gameId).length)}</span></span><button class="btn small" type="button" data-cloudback="${x.id}">Bring back</button></li>`).join("")}</ul>` : `<div class="muted">Loading…</div>`) : ""}`;
+      ${Cloud.binOpen && Cloud.bin.length ? (Cloud.binList ? `<ul class="auto-bk">${Cloud.binList.map((x) => `<li><span><b>${esc(new Date(x.started || x.created).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))}</b><br><span class="muted">${esc(x.players.map((p) => p.name).join(", "))} · ${((g) => `${g} game${g === 1 ? "" : "s"}`)(x.rounds.filter((r) => r.gameId).length)}${partyBy(x.party) ? " · " + esc(partyBy(x.party).name) : ""}</span></span><button class="btn small" type="button" data-cloudback="${x.id}">Bring back</button></li>`).join("")}</ul>` : `<div class="muted">Loading…</div>`) : ""}`;
   }
   // redrawn in place, so the rest of the History tab isn't touched while someone is tapping
   function cloudUI() { const box = $("#cloudBox"); if (box) { box.innerHTML = cloudHTML(); box.hidden = !Cloud.on; } }
-  $("#view-history").addEventListener("click", async (e) => {
-    const b = e.target.closest("#cloudBox button"); if (!b) return;
-    if (b.id === "cloudIn") {
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest(".cloud-in"); if (!b) return;
+    {
       b.disabled = true; b.textContent = "Opening Google…";
       try {
         const { error } = await (await cloudLoad(Cloud.cfg)).auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin + location.pathname } });
         if (error) throw error;
-      } catch { toast("Couldn't open the sign-in page. Check the internet connection and try again."); cloudUI(); }
-    } else if (b.id === "cloudOut") {
+      } catch { toast("Couldn't open the sign-in page. Check the internet connection and try again."); b.disabled = false; b.textContent = "Continue with Google"; }
+    }
+  });
+  $("#view-history").addEventListener("click", async (e) => {
+    const b = e.target.closest("#cloudBox button"); if (!b) return;
+    if (b.id === "cloudOut") {
       await Cloud.sb.auth.signOut({ scope: "local" }).catch(() => {}); toast("Signed out. Past nights stay on this phone too.");
     } else if (b.id === "cloudAdd") {
       lsSet(CLOUD_STORE, JSON.stringify({ uid: Cloud.user.id, nights: {} })); Cloud.state = "idle"; cloudSync();
@@ -6824,9 +6875,213 @@ html.has-dialog { overflow: hidden; }
       Cloud.binList = Cloud.binList.filter((x) => x !== nt); save(); renderHistory(); toast("Night brought back"); cloudSync();
     }
   });
+  // until the database answers, and offline, the parties from last time are used
+  function cloudRecall() { const m = cloudMem(); if (!lsGet(CLOUD_AUTH) || !m.uid || !m.parties) return; Cloud.uid = m.uid; Cloud.known = new Set(Object.keys(m.nights)); setParties(m.parties, true); }
   const cloudWake = () => { if (!Cloud.on) return cloudStart(); if (Cloud.user) cloudSync(); else if (lsGet(CLOUD_AUTH) && !Cloud.sb) cloudLoad(Cloud.cfg).catch(() => {}); };
   window.addEventListener("online", cloudWake);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - (cloudMem().at || 0) > 60000) cloudWake(); });
+  // ---------- Parties: groups of accounts that share their nights and stats ----------
+  // A night's party is its `party` id (on S.night too, so it syncs and is still there when the night ends). Nights with
+  // none, or with one this person isn't in, are their own. Parties (top of the script) holds the shared ones this person
+  // is in; Cloud.raw also has the personal one. Members claim player names, and claimedNight() merges those in stats.
+  const cleanParties = (l) => (Array.isArray(l) ? l : []).filter((p) => p && /^[\w-]{1,64}$/.test(p.id)).map((p) => ({ id: p.id, name: String(p.name || "Party").slice(0, 40), personal: !!p.personal, invite: /^[A-Z0-9]{4,20}$/.test(p.invite) ? p.invite : null, rules: cleanRules(p.rules),
+    members: (Array.isArray(p.members) ? p.members : []).filter((m) => m && /^[\w-]{1,64}$/.test(m.uid)).map((m) => ({ uid: m.uid, name: String(m.name || "Player").slice(0, 40), names: (Array.isArray(m.names) ? m.names : []).map(String).filter((x) => x.trim()), owner: !!m.owner })) }));
+  function setParties(list, quiet) {
+    const raw = cleanParties(list), changed = !same(raw, Cloud.raw); Cloud.raw = raw;
+    Parties = raw.filter((p) => !p.personal).map((p) => ({ ...p, me: p.members.find((m) => m.uid === Cloud.uid) }));
+    if (changed && !quiet) renderWhenFree();
+  }
+  const partyLastNight = (id) => S.archive.filter((x) => x.party === id).slice(-1)[0];
+  const partyPeople = (id) => { const m = new Map(); [...S.archive, N()].filter((x) => x.party === id).forEach((x) => x.players.forEach((p) => { if (p.name.trim()) m.set(nameKey(p.name), p.name.trim()); })); partyBy(id)?.members.forEach((x) => x.names.forEach((nm) => { if (!m.has(nameKey(nm))) m.set(nameKey(nm), nm); })); return m; };
+  const crewPlayer = (p, titles, per) => Object.assign(mkPlayer(p.name, titles, Math.max(per, titles.length)), { emoji: p.emoji, color: p.color, art: p.art, pic: p.pic, picSrc: p.picSrc, picCrop: p.picCrop, nicks: p.nicks, glass: p.glass, winLine: p.winLine, drinkLine: p.drinkLine });
+  function loadPartyCrew(id) {
+    const n = N(), last = partyLastNight(id), pt = partyBy(id);
+    const ps = last ? last.players.map((p) => crewPlayer(p, [], n.perPlayer)) : (pt?.members || []).map((m) => mkPlayer(m.names[0] || m.name, [], n.perPlayer));
+    if (ps.length < 2) { if (!n.sample) return; while (ps.length < 2) ps.push(mkPlayer("Player " + (ps.length + 1), [], n.perPlayer)); }
+    n.players = ps; n.rounds = []; n.turn = 0; n.sample = false;
+  }
+  // each party has its own house rules: the ones in use are put aside, and the new party's come in
+  function setNightParty(id) {
+    const n = N(), from = partyOf(n), to = partyBy(id) ? id : ""; if (from === to) { if (!to) delete n.party; return; }
+    const box = (S.partyRules = S.partyRules || {}), copy = (x) => JSON.parse(JSON.stringify(x));
+    box[from] = houseRules(); S.houseRules = copy(partyBy(to)?.rules || box[to] || houseRules());
+    if (to) n.party = to; else delete n.party;
+    if (to && partyBy(to).rules) { const m = cloudMem(); (m.rules = m.rules || {})[to] = cloudSig(partyBy(to).rules); lsSet(CLOUD_STORE, JSON.stringify(m)); } // a change from here on is this phone's
+    delete S.partyView; rulesEdit = false;
+    if (to && !n.started && (n.sample || (!allGames().length && n.players.every((p) => /^(player \d+)?$/i.test(p.name.trim()))))) loadPartyCrew(to);
+    save(); renderAll();
+  }
+  async function partyRulesSync(mem, ask, sb) {
+    const p = partyBy(N().party); if (!p || rulesEdit) return;
+    const seen = (mem.rules = mem.rules || {}), mine = cloudSig(houseRules()), theirs = p.rules ? cloudSig(p.rules) : null;
+    if (theirs === mine) { seen[p.id] = mine; return; }
+    if (theirs && seen[p.id] !== theirs) { S.houseRules = JSON.parse(JSON.stringify(p.rules)); seen[p.id] = theirs; save(); renderWhenFree(); return; } // changed on another phone
+    const rules = cloudData(houseRules());
+    await ask(sb.rpc("set_party_rules", { p_party: p.id, p_rules: rules })); seen[p.id] = mine; const raw = Cloud.raw.find((x) => x.id === p.id); if (raw) raw.rules = p.rules = rules;
+  }
+  const partyOptions = (cur, first) => first + Parties.map((p) => `<option value="${p.id}" ${cur === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+  function partyRowHTML() { // on the Lineup tab
+    if (!Cloud.raw) return "";
+    const n = N(), p = partyBy(n.party);
+    return `<div class="row party-row" style="flex-basis:100%">${Parties.length ? `<label class="field">Party tonight <select id="nightParty">${partyOptions(partyOf(n), `<option value="">No party</option>`)}</select></label>` : ""}
+      ${p && !n.started && partyLastNight(p.id) ? `<button class="btn" type="button" id="partyCrew">Bring in the last crew</button>` : ""}
+      ${p ? `<button class="btn ghost" type="button" data-party="${p.id}">Members &amp; invite</button>` : `<button class="btn ghost" type="button" data-party="new">＋ New party</button>`}</div>`;
+  }
+  function partyViewHTML() { // on Stats and History: whose nights to show
+    return Parties.length ? `<div class="row party-row"><label class="field">Nights from <select class="partyView">${partyOptions(viewKey(), `<option value="all" ${viewKey() === "all" ? "selected" : ""}>All my nights</option>`)}<option value="" ${viewKey() === "" ? "selected" : ""}>No party</option></select></label></div>` : "";
+  }
+  document.addEventListener("change", (e) => {
+    if (e.target.id === "nightParty") {
+      const id = e.target.value; setNightParty(id);
+      if (id) toast(`Tonight is saved to ${partyBy(id).name} when it ends`, 3400);
+    } else if (e.target.matches?.(".partyView")) { S.partyView = e.target.value; histGame = histWho = ""; save(); renderAll(); }
+  });
+  function partyListHTML() { // inside the online backup panel
+    if (!Cloud.raw) return "";
+    return `<div class="eyebrow">🎉 Parties</div>
+      <div class="muted" style="font-size:.9rem">${Parties.length ? "Members of a party share its nights, stats and house rules." : "Make a party to share nights and stats with friends. Only its members see its nights, and you can have as many parties as you have groups."}</div>
+      ${Parties.length ? `<ul class="auto-bk">${Parties.map((p) => { const c = S.archive.filter((x) => x.party === p.id).length; return `<li><span><b>${esc(p.name)}</b><br><span class="muted">${p.members.length} member${p.members.length === 1 ? "" : "s"} · ${c} night${c === 1 ? "" : "s"}</span></span><button class="btn small" type="button" data-party="${p.id}">Open</button></li>`; }).join("")}</ul>` : ""}
+      <div class="row"><button class="btn" type="button" data-party="new">＋ New party</button></div>`;
+  }
+  const PU = { mode: "new", id: null, code: "", info: null, people: new Set(), pick: new Set(), night: null };
+  const myFirstName = () => String(Cloud.user?.user_metadata?.full_name || Cloud.user?.user_metadata?.name || (Cloud.user?.email || "").split("@")[0]).trim().split(/\s+/)[0].slice(0, 40);
+  const openParty = (mode, over = {}) => { Object.assign(PU, { mode }, over); openSheet("party"); };
+  const partyNightsFree = () => S.archive.filter((x) => !partyOf(x)); // nights that could still go in a party
+  const nameField = `<label class="field">Your name in this party <input type="text" id="pmMe" maxlength="40"></label>`;
+  function sortPick() { // the ticked people decide which nights get ticked: at least two of them played, and they were at least half the table
+    PU.pick = new Set(partyNightsFree().filter((x) => { const ks = x.players.map((p) => nameKey(p.name)).filter(Boolean), c = ks.filter((k) => PU.people.has(k)).length; return c >= 2 && c * 2 >= ks.length; }).map((x) => x.id));
+  }
+  function openSort(id) { PU.people = new Set(partyPeople(id).keys()); PU.id = id; sortPick(); openParty("sort"); }
+  function partySheetHTML() {
+    const p = partyBy(PU.id), err = `<div class="muted">That party isn't on this phone anymore.</div>`;
+    if (PU.mode === "new") return `<div class="muted">A party is a group you play with. Its members share past nights, stats, trophies and house rules, and nobody else sees them.</div>
+      <label class="field">Party name <input type="text" id="pmName" maxlength="40" placeholder="Friday crew"></label>${nameField.replace("<input", `<input value="${esc(myFirstName())}"`)}
+      <div class="row"><button class="btn primary" type="button" id="pmCreate">Make the party</button></div>`;
+    if (PU.mode === "join") {
+      if (!PU.info) return `<div class="muted">Looking up the invite…</div>`;
+      const head = `<div>You're invited to <b>${esc(PU.info.name)}</b>, a party with ${+PU.info.members || 0} member${+PU.info.members === 1 ? "" : "s"}.</div>`;
+      if (!Cloud.user) return head + `<div class="muted">Sign in to join. You'll see the party's past nights and stats on any phone you use. This phone's own past nights are backed up to your account, and nobody else sees them unless you add them to a party.</div><div class="row"><button class="btn primary cloud-in" type="button">Continue with Google</button><button class="btn ghost" type="button" id="pmNo">Not now</button></div>`;
+      return head + `<div class="muted">Members see each other's names here and the nights in this party. Your other nights stay yours.</div>${nameField.replace("<input", `<input value="${esc(myFirstName())}"`)}<div class="row"><button class="btn primary" type="button" id="pmJoin">Join</button><button class="btn ghost" type="button" id="pmNo">Not now</button></div>`;
+    }
+    if (PU.mode === "night") {
+      const nt = S.archive.find((x) => x.id === PU.night); if (!nt) return err;
+      const cur = partyOf(nt);
+      return `<div><b>${fmtDate(nt.started || nt.created)}</b> <span class="muted">${nt.players.map((x) => esc(x.name)).join(", ")}</span></div>
+        <div class="muted">${cur ? `This night is in <b>${esc(partyBy(cur).name)}</b>. Moving it takes it away from that party's other members.` : "Only you see this night. Putting it in a party shares it with everyone there."}</div>
+        <div class="end-opts">${[...Parties.map((x) => [x.id, x.name]), ["", "No party (just me)"]].filter(([k]) => k !== cur).map(([k, l]) => `<button class="end-opt" type="button" data-movenight="${k}"><b>${esc(l)}</b></button>`).join("")}</div>`;
+    }
+    if (!p) return err;
+    if (PU.mode === "sort") {
+      const free = partyNightsFree().slice().reverse(), m = new Map(); free.forEach((x) => x.players.forEach((q) => { if (q.name.trim()) m.set(nameKey(q.name), q.name.trim()); }));
+      if (!free.length) return `<div class="muted">You have no other past nights to add.</div><div class="row"><button class="btn primary" type="button" data-party="${p.id}">Done</button></div>`;
+      return `<div class="muted">Which past nights belong in <b>${esc(p.name)}</b>? Tick who's in it to pick their nights, then check the list. Everyone in the party will see the ones you add. A night someone already added is only counted once.</div>
+        <div class="eyebrow">Who's in this party?</div>
+        <div class="lib-chips">${[...m].sort((a, b) => a[1].localeCompare(b[1])).map(([k, nm]) => `<span class="lib-chip ${PU.people.has(k) ? "picked" : ""}"><button type="button" class="solo" data-sortwho="${esc(k)}" aria-pressed="${PU.people.has(k)}">${esc(nm)}</button></span>`).join("")}</div>
+        <div class="eyebrow">Nights to add</div>
+        <div class="sort-list">${free.map((x) => `<label class="sync-hist"><input type="checkbox" data-sortnight="${x.id}" ${PU.pick.has(x.id) ? "checked" : ""}><span><b>${fmtDate(x.started || x.created)}</b><br><span class="muted">${x.players.map((q) => esc(q.name)).join(", ")}</span></span></label>`).join("")}</div>
+        <div class="row"><button class="btn primary" type="button" id="pmSort" ${PU.pick.size ? "" : "disabled"}>${sortLabel()}</button><button class="btn ghost" type="button" data-party="${p.id}">Not now</button></div>`;
+    }
+    const people = partyPeople(p.id), taken = new Map(); p.members.forEach((m) => { if (m !== p.me) m.names.forEach((nm) => taken.set(nameKey(nm), m.name)); });
+    const free = partyNightsFree().length, my = p.me?.names || [];
+    return `<div class="row"><button class="btn primary" type="button" id="pmShare">Send an invite</button></div>
+      <div class="muted" style="font-size:.85rem">Anyone with the invite link can join and see this party's nights.</div>
+      <div class="eyebrow">Members</div>
+      <ul class="auto-bk">${p.members.map((m) => `<li><span><b>${esc(m.name)}</b>${m === p.me ? " (you)" : ""}${m.owner ? ` <span class="tag">owner</span>` : ""}<br><span class="muted">${m.names.length ? "Plays as " + esc(m.names.join(", ")) : "Hasn't picked their player yet"}</span></span>${p.me?.owner && m !== p.me ? `<button class="btn small ghost danger" type="button" data-kick="${m.uid}">Remove</button>` : ""}</li>`).join("")}</ul>
+      <div class="eyebrow">Which player are you?</div>
+      ${people.size ? `<div class="muted" style="font-size:.85rem">Tick every name you've played under. Their stats get added together, under the first one you tick.</div>
+      <div class="lib-chips">${[...people].sort((a, b) => a[1].localeCompare(b[1])).map(([k, nm]) => { const on = my.some((x) => nameKey(x) === k); return `<span class="lib-chip ${on ? "picked" : taken.has(k) ? "used" : ""}"><button type="button" class="solo" data-claim="${esc(nm)}" aria-pressed="${on}" ${taken.has(k) ? `disabled title="${esc(taken.get(k))}"` : ""}>${esc(nm)}</button></span>`; }).join("")}</div>` : `<div class="muted" style="font-size:.85rem">Names show up here once the party has a night.</div>`}
+      ${free ? `<div class="row"><button class="btn" type="button" id="pmOpenSort">Add past nights</button></div>` : ""}
+      ${p.me?.owner ? `<div class="row"><input type="text" id="pmRename" maxlength="40" value="${esc(p.name)}" aria-label="Party name" style="flex:1 1 160px"><button class="btn" type="button" id="pmRenameBtn">Rename</button></div>` : ""}
+      <div class="row"><button class="btn ghost danger" type="button" id="pmLeave">Leave this party</button></div>
+      <div class="muted" style="font-size:.85rem">If you leave, the nights you already have stay with you, but you stop getting new ones.</div>`;
+  }
+  const sortLabel = () => (PU.pick.size ? `Add ${PU.pick.size} night${PU.pick.size === 1 ? "" : "s"}` : "Add nights");
+  const partyTitle = () => ({ new: ["Play as a group", "New party"], join: ["You're invited", "Join the party"], sort: ["Past nights", "Add to the party"], night: ["Past night", "Move to a party"] }[PU.mode] || ["Party", partyBy(PU.id)?.name || "Party"]);
+  // one change to a party: send it, read the parties again, redraw
+  async function partyCall(fn, args, oops = "That didn't work. Check the internet connection and try again.") {
+    let r; try { r = await (await cloudLoad(Cloud.cfg)).rpc(fn, args); } catch { r = { error: {} }; }
+    if (r.error) { toast(r.error.code === "23505" ? "Someone else in the party is that player" : r.error.code === "P0001" ? "Not possible: " + String(r.error.message).slice(0, 80) : oops, 4000); return null; }
+    const list = await Cloud.sb.rpc("my_parties"); if (!list.error) { setParties(list.data); const m = cloudMem(); m.parties = Cloud.raw; lsSet(CLOUD_STORE, JSON.stringify(m)); cloudUI(); }
+    return { data: r.data };
+  }
+  $("#sheet").addEventListener("change", (e) => {
+    const id = e.target.dataset.sortnight; if (!id) return;
+    if (e.target.checked) PU.pick.add(id); else PU.pick.delete(id);
+    $("#pmSort").disabled = !PU.pick.size; $("#pmSort").textContent = sortLabel();
+  });
+  const armed = (b, text) => { if (b.dataset.armed === "1") return true; b.dataset.armed = "1"; b.textContent = text; return false; };
+  $("#sheet").addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b || sheetKind !== "party") return;
+    const p = partyBy(PU.id), redo = () => { if (sheetKind === "party") renderSheet(); };
+    if (b.id === "pmCreate") {
+      const name = $("#pmName").value.trim(), me = $("#pmMe").value.trim(); if (!name) { toast("Give the party a name"); return $("#pmName").focus(); }
+      b.disabled = true; const r = await partyCall("create_party", { p_name: name, p_me: me }); if (!r) { b.disabled = false; return; }
+      if (!partyBy(r.data)) return closeSheet();
+      if (!N().started && !partyOf(N())) setNightParty(r.data);
+      return partyNightsFree().length ? openSort(r.data) : openParty("open", { id: r.data });
+    }
+    if (b.id === "pmJoin") {
+      b.disabled = true; const r = await partyCall("join_party", { p_code: PU.code, p_me: $("#pmMe").value.trim() }); if (!r) { b.disabled = false; return; }
+      lsSet("pd.partyJoin", null);
+      if (!r.data || !partyBy(r.data)) { closeSheet(); return toast("That invite doesn't work anymore. Ask for a new one.", 4000); }
+      toast(`You joined ${partyBy(r.data).name}`); PU.id = r.data; PU.mode = "open"; redo();
+      await cloudSettled(); // the party's nights first, so their players can suggest which of this phone's belong
+      if (sheetKind === "party" && PU.id === r.data) { if (partyNightsFree().length) openSort(r.data); else redo(); }
+      return;
+    }
+    if (b.id === "pmNo") { lsSet("pd.partyJoin", null); return closeSheet(); }
+    if (b.dataset.movenight != null) {
+      const nt = S.archive.find((x) => x.id === PU.night), to = b.dataset.movenight; if (!nt) return;
+      if (to) nt.party = to; else delete nt.party;
+      save(); closeSheet(); renderAll(); toast(to ? `Moved to ${partyBy(to).name}` : "Moved out of the party"); return cloudSync();
+    }
+    if (b.dataset.sortwho != null) { const k = b.dataset.sortwho; if (!PU.people.delete(k)) PU.people.add(k); sortPick(); return redo(); }
+    if (!p) return;
+    if (b.id === "pmSort") {
+      let c = 0; S.archive.forEach((x) => { if (PU.pick.has(x.id) && !partyOf(x)) { x.party = p.id; c++; } });
+      PU.pick = new Set(); save(); renderAll(); toast(`Added ${c} night${c === 1 ? "" : "s"} to ${p.name}`); openParty("open"); return cloudSync();
+    }
+    if (b.id === "pmOpenSort") return openSort(p.id);
+    if (b.id === "pmShare") {
+      const url = location.origin + location.pathname + "#party=" + p.invite;
+      if (navigator.share) { try { await navigator.share({ title: `Join ${p.name}`, text: `Join ${p.name} on Pour Decisions`, url }); return; } catch (x) { if (x?.name === "AbortError") return; } }
+      try { await navigator.clipboard.writeText(url); toast("Invite link copied"); } catch { toast(url, 9000); }
+      return;
+    }
+    if (b.dataset.claim != null) {
+      const k = nameKey(b.dataset.claim), had = p.me.names, names = had.some((x) => nameKey(x) === k) ? had.filter((x) => nameKey(x) !== k) : [...had, b.dataset.claim];
+      $$("#sheet [data-claim]").forEach((x) => (x.disabled = true));
+      await partyCall("set_my_names", { p_party: p.id, p_names: names }); renderAll(); return redo();
+    }
+    if (b.id === "pmRenameBtn") { const nm = $("#pmRename").value.trim(); if (!nm) return; b.disabled = true; if (await partyCall("rename_party", { p_party: p.id, p_name: nm })) toast("Party renamed"); renderAll(); return redo(); }
+    if (b.dataset.kick) { if (!armed(b, "Tap again")) return; b.disabled = true; if (await partyCall("leave_party", { p_party: p.id, p_user: b.dataset.kick })) toast("Removed. The old invite link no longer works.", 4000); return redo(); }
+    if (b.id === "pmLeave") {
+      if (!armed(b, "Tap again to leave")) return; b.disabled = true;
+      await cloudSettled(); // so the nights they keep are up to date
+      if (!(await partyCall("leave_party", { p_party: p.id, p_user: null }))) { b.disabled = false; return; }
+      closeSheet(); renderAll(); toast(`You left ${p.name}`); cloudSync();
+    }
+  });
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-party], #partyCrew, [data-nightparty]"); if (!b) return;
+    if (b.id === "partyCrew") {
+      if (allGames().length && !armed(b, "Replace this lineup?")) return;
+      loadPartyCrew(N().party); save(); return renderAll();
+    }
+    if (b.dataset.nightparty) return openParty("night", { night: b.dataset.nightparty });
+    openParty(b.dataset.party === "new" ? "new" : "open", { id: b.dataset.party });
+  });
+  // an invite link is remembered through the trip to Google and back
+  async function partyInvite() {
+    const code = lsGet("pd.partyJoin"); if (!code || !Cloud.on || PU.asked || sheetKind || (lsGet(CLOUD_AUTH) && !(Cloud.user && Cloud.raw))) return;
+    openParty("join", { code, info: null });
+    let r; try { r = await (await cloudLoad(Cloud.cfg)).rpc("peek_party", { p_code: code }); } catch { r = { error: {} }; }
+    if (sheetKind !== "party" || PU.mode !== "join") return;
+    if (r.error) { closeSheet(); return toast("Couldn't look up the invite. It opens again when you're back online.", 4000); }
+    if (!r.data) { lsSet("pd.partyJoin", null); closeSheet(); return toast("That invite doesn't work anymore. Ask for a new one.", 4000); }
+    const have = Parties.find((p) => p.invite === code); if (r.data.mine && have) { lsSet("pd.partyJoin", null); return openParty("open", { id: have.id }); }
+    PU.info = r.data; PU.asked = true; renderSheet(); // asked once each time the app opens, until it's answered
+  }
   window.pdCloudReady = true;
 
 
@@ -6905,6 +7160,11 @@ html.has-dialog { overflow: hidden; }
       if (S.sync) syncLeave();
       Sync.prefill = j[1].toUpperCase(); openSheet("sync"); return;
     }
+    const pj = location.hash.match(/^#party=([A-Za-z0-9]{4,20})$/);
+    if (pj) {
+      try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+      lsSet("pd.partyJoin", pj[1].toUpperCase()); PU.asked = false; return partyInvite();
+    }
     const m = location.hash.match(/^#night=(.+)$/); if (!m) return;
     try { incomingNight = await unpackNight(m[1]); openSheet("import"); }
     catch { toast("That night link didn't work. Ask for a fresh one."); }
@@ -6934,11 +7194,11 @@ html.has-dialog { overflow: hidden; }
   function closeSheet() { const was = sheetKind; $("#sheet").hidden = true; sheetKind = null; if (was === "builder" && draft) endBuilder(); }
   function renderSheet() {
     if (!sheetKind) return;
-    const heads = { avCrop: ["Player photo", "Adjust photo"], subEdit: ["Mini-games", "Edit the list"], roundEdit: ["Fix a round", "Edit round"], previously: ["Previously on", "Pour Decisions"], recap: ["End of the night", "Night recap"], trophies: ["Across every night", "Trophy case"], finale: ["Tonight's grand finale", "Finale bracket"], end: ["Wrap up tonight", "End the night"], sync: ["Several phones, one night", "Live sync"], share: ["Bring your friends", "Share the app"], import: ["From another phone", "Open this night?"], builder: [draftEditing ? "Edit your theme" : "Make it yours", "Theme builder"] };
+    const heads = { avCrop: ["Player photo", "Adjust photo"], subEdit: ["Mini-games", "Edit the list"], roundEdit: ["Fix a round", "Edit round"], previously: ["Previously on", "Pour Decisions"], recap: ["End of the night", "Night recap"], trophies: ["Across every night", "Trophy case"], finale: ["Tonight's grand finale", "Finale bracket"], end: ["Wrap up tonight", "End the night"], sync: ["Several phones, one night", "Live sync"], share: ["Bring your friends", "Share the app"], import: ["From another phone", "Open this night?"], builder: [draftEditing ? "Edit your theme" : "Make it yours", "Theme builder"], party: partyTitle() };
     $("#sheetEyebrow").textContent = heads[sheetKind][0];
     $("#sheetTitle").textContent = heads[sheetKind][1];
     setTimeout(() => hydratePhotos($("#sheetBody")), 0);
-    $("#sheetBody").innerHTML = sheetKind === "avCrop" ? avCropHTML() : sheetKind === "subEdit" ? subEditHTML() : sheetKind === "roundEdit" ? roundEditHTML() : sheetKind === "previously" ? previouslyHTML() : sheetKind === "recap" ? recapHTML(sheetNight) : sheetKind === "trophies" ? trophyCaseHTML(true) : sheetKind === "import" ? importHTML() : sheetKind === "builder" ? builderHTML() : sheetKind === "end" ? endHTML() : sheetKind === "sync" ? syncHTML() : sheetKind === "share" ? shareHTML() : finaleHTML();
+    $("#sheetBody").innerHTML = sheetKind === "avCrop" ? avCropHTML() : sheetKind === "subEdit" ? subEditHTML() : sheetKind === "roundEdit" ? roundEditHTML() : sheetKind === "previously" ? previouslyHTML() : sheetKind === "recap" ? recapHTML(sheetNight) : sheetKind === "trophies" ? trophyCaseHTML(true) : sheetKind === "import" ? importHTML() : sheetKind === "builder" ? builderHTML() : sheetKind === "party" ? partySheetHTML() : sheetKind === "end" ? endHTML() : sheetKind === "sync" ? syncHTML() : sheetKind === "share" ? shareHTML() : finaleHTML();
     if (sheetKind === "share") drawShareQr();
     if (sheetKind === "builder") previewDraft();
     if (sheetKind === "roundEdit") reTotal();
@@ -7222,7 +7482,7 @@ html.has-dialog { overflow: hidden; }
     const games = Object.values(st.ratings).sort((a, b) => b.plays - a.plays || a.title.localeCompare(b.title));
     const totalGames = st.nights.reduce((a, n) => a + n.rounds.filter((r) => r.gameId).length, 0);
     if (!roster.length || !totalGames) {
-      box.innerHTML = tonightHTML() + `<div class="panel empty"><h3>Stats show up after your first games</h3><div>Play a few rounds and this page fills with rankings, rivalries, and charts across every night.</div></div>`;
+      box.innerHTML = tonightHTML() + partyViewHTML() + `<div class="panel empty"><h3>Stats show up after your first games</h3><div>Play a few rounds and this page fills with rankings, rivalries, and charts across every night.</div></div>`;
       wireCharts(box, st, roster, () => "");
       return;
     }
@@ -7254,7 +7514,7 @@ html.has-dialog { overflow: hidden; }
     const gsel = statsGame && st.ratings[statsGame];
     const board = gsel ? Object.entries(gsel.r).map(([k, v]) => ({ who: st.players[k], ...v })).sort((a, b) => b.rating - a.rating) : [];
 
-    box.innerHTML = tonightHTML() + `
+    box.innerHTML = tonightHTML() + partyViewHTML() + `
       <div class="panel stats-head">
         <h2>All-time stats &amp; bragging rights</h2>
         <div class="meta-line num">${st.nights.length} night${st.nights.length === 1 ? "" : "s"} · ${totalGames} games · ${roster.length} players</div>
@@ -7412,11 +7672,13 @@ html.has-dialog { overflow: hidden; }
     old.ended = Date.now(); old.pending = null;
     S.archive.push(old);
     const per = old.perPlayer;
-    const crew = (p, titles) => Object.assign(mkPlayer(p.name, titles, Math.max(per, titles.length)), { emoji: p.emoji, color: p.color, art: p.art, pic: p.pic, picSrc: p.picSrc, picCrop: p.picCrop, nicks: p.nicks, glass: p.glass, winLine: p.winLine, drinkLine: p.drinkLine });
+    const crew = (p, titles) => crewPlayer(p, titles, per);
     const players = mode === "same" ? old.players.map((p) => crew(p, p.games.map((g) => g.title)))
       : mode === "keep" ? old.players.map((p) => crew(p, []))
       : [mkPlayer("Player 1", [], per), mkPlayer("Player 2", [], per)];
     S.night = newNight(players); S.night.perPlayer = per; form = null;
+    if (old.party) S.night.party = old.party;
+    if (mode === "new") setNightParty(""); // a new crew starts outside the party, with its own house rules back
     dropPics(old);
     backupOnStart(); // the night that just ended is now safe in a backup too
     if (mode === "same") {
@@ -7427,9 +7689,8 @@ html.has-dialog { overflow: hidden; }
     openSheet("recap", old);
   }
   let deleteArm = null, endArm = false;
-  function allTime() {
+  function allTime(nights = nightsTonight()) {
     const map = {};
-    const nights = [...S.archive, ...(N().started ? [N()] : [])];
     nights.forEach((night) => {
       const t = totals(night);
       night.players.forEach((p) => {
@@ -7443,12 +7704,12 @@ html.has-dialog { overflow: hidden; }
   }
   // "Previously on Pour Decisions": a short recap of the last night when a new one starts, shown and read out
   function previouslyLines() {
-    const last = S.archive.filter((x) => x.rounds.some((r) => r.gameId)).slice(-1)[0]; if (!last) return null;
+    const last = nightsIn(Parties.length ? partyOf(N()) : "all", false).filter((x) => x.rounds.some((r) => r.gameId)).slice(-1)[0]; if (!last) return null;
     const sum = nightSummary(last), t = sum.t, ps = last.players;
     const mvp = ps.slice().sort((a, b) => t[b.id].wins - t[a.id].wins)[0], drunk = ps.slice().sort((a, b) => t[b.id].shots - t[a.id].shots)[0];
     const counts = {}; sum.played.forEach((r) => (counts[r.title] = (counts[r.title] || 0) + 1));
     const fav = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-    const now = new Set(N().players.map((p) => nameKey(p.name)));
+    const now = new Set(claimedNight(N()).players.map((p) => nameKey(p.name)));
     const board = allTime().filter((m) => now.has(nameKey(m.name)) && m.wins);
     const out = [[`Last time, ${fmtDate(last.started || last.created)}`, `${sum.played.length} game${sum.played.length === 1 ? "" : "s"} and ${fmtShots(sum.shots)} shots poured.`]];
     if (mvp && t[mvp.id].wins) out.push(["👑", `${mvp.name} took MVP with ${t[mvp.id].wins} win${t[mvp.id].wins === 1 ? "" : "s"}.`, mvp]);
@@ -7492,9 +7753,9 @@ html.has-dialog { overflow: hidden; }
   }
   function histListHTML() {
     const filtering = !!(histGame || histWho);
-    const games = gameLibrary();
+    const vn = nightsIn(viewKey(), false), games = gameLibrary(nightsForStats());
     const shown = games.filter((g) => (!histGame || g.key === histGame) && (!histWho || Object.keys(g.wins).some((w) => nameKey(w) === histWho)));
-    const nights = S.archive.slice().reverse().filter((night) => !filtering || night.rounds.some((r) => histMatch(r, night)));
+    const nights = vn.reverse().filter((night) => !filtering || night.rounds.some((r) => histMatch(r, night)));
     return `
           ${filtering ? `<div class="muted num" role="status">Matches: ${shown.length} game${shown.length === 1 ? "" : "s"} · ${nights.length} past night${nights.length === 1 ? "" : "s"} <button class="btn small ghost" type="button" id="histClear">Clear filters</button></div>` : ""}
           ${shown.length ? `<div class="table-wrap"><table>
@@ -7516,7 +7777,7 @@ html.has-dialog { overflow: hidden; }
                 <ol class="log">${(() => { let k = 0; return night.rounds.map((r) => { if (r.gameId) k++; if (filtering && !histMatch(r, night)) return ""; return `<li><span class="rn num">${r.gameId ? k : "+"}</span><span class="what"><b>${esc(r.title || r.note || "Penalty")}</b>${r.sub ? ` <span class="sub-tag">${esc(r.sub)}</span>` : ""}${r.injected ? ' <span class="tag">logged</span>' : ""}${r.gameId ? " · " + (r.winner ? 'won by <span class="win-name">' + esc(playerById(r.winner, night)?.name || "?") + "</span>" : "tie") : ""}<br><span class="muted">${r.drinks.map((d) => esc(playerById(d.pid, night)?.name || "?") + " " + fmtShots(d.amt)).join(", ") || "nobody drank"}</span></span><span class="shots">${fmtShots(r.drinks.reduce((a, d) => a + d.amt, 0))}</span></li>`; }).join(""); })()}</ol>
                 ${photoStripHTML(night)}
                 ${(night.rolls || []).length ? `<div class="muted">Chaos rolls: ${night.rolls.map((r) => `${r.result}${r.note ? " (" + esc(r.note) + ")" : ""}`).join(", ")}</div>` : ""}
-                <div class="row"><button class="btn small" type="button" data-recap="${night.id}">Night recap</button><button class="btn small danger" type="button" data-del="${night.id}">${deleteArm === night.id ? "Tap again to delete" : "Delete this night"}</button></div>
+                <div class="row"><button class="btn small" type="button" data-recap="${night.id}">Night recap</button><button class="btn small danger" type="button" data-del="${night.id}">${deleteArm === night.id ? (partyOf(night) ? "Tap again to delete it for everyone" : "Tap again to delete") : "Delete this night"}</button>${Parties.length ? `<button class="btn small ghost" type="button" data-nightparty="${night.id}">${partyOf(night) ? `In ${esc(partyBy(night.party).name)} · Move` : "Put in a party"}</button>` : ""}</div>
               </div>
             </details>`;
           }).join("") : `<div class="muted">${filtering ? "No past nights match these filters." : "Nothing archived yet. When you wrap up tonight it lands here."}</div>`}
@@ -7533,17 +7794,18 @@ html.has-dialog { overflow: hidden; }
     $("#histList").innerHTML = histListHTML(); hydratePhotos($("#histList"));
   });
   function renderHistory() {
-    const lb = allTime();
+    const lb = allTime(nightsForStats()), pastCount = nightsIn(viewKey(), false).length;
     const n = N();
     const nights = S.archive.slice().reverse();
-    const games = gameLibrary();
+    const games = gameLibrary(nightsForStats());
     $("#view-history").innerHTML = `
       <div class="hist-grid">
         <div class="panel stack">
           <div class="row" style="justify-content:space-between">
             <h2>Hall of fame</h2>
-            <span class="muted num">${S.archive.length} past night${S.archive.length === 1 ? "" : "s"}${n.started ? " + tonight" : ""}</span>
+            <span class="muted num">${pastCount} past night${pastCount === 1 ? "" : "s"}${n.started && nightsForStats().length > pastCount ? " + tonight" : ""}</span>
           </div>
+          ${partyViewHTML()}
           ${lb.length ? `<div class="table-wrap"><table>
             <thead><tr><th>Player</th><th class="n">Nights</th><th class="n">Wins</th><th class="n">Shots</th><th class="n">Shots / night</th></tr></thead>
             <tbody>${lb.map((m) => `<tr><td><b>${esc(m.name)}</b></td><td class="n">${m.nights}</td><td class="n">${m.wins}</td><td class="n">${fmtShots(m.shots)}</td><td class="n">${fmtShots(m.shots / m.nights)}</td></tr>`).join("")}</tbody>
@@ -8144,6 +8406,7 @@ html.has-dialog { overflow: hidden; }
   document.addEventListener("visibilitychange", () => { if (document.hidden) Music.stop(); else if (S.music && !musicLinkFor(S.skin) && !Music.playing && document.hasFocus()) Music.start(); });
   syncMusicBtn(); syncVoiceBtn();
   applySkin();
+  cloudRecall();
   setTab(S.tab || "setup");
   checkIncoming();
   syncUI(); syncResume(); cloudStart();

@@ -117,6 +117,17 @@ Everything is saved automatically in the browser you use (localStorage). Use **H
 
 When the app is hosted on Vercel with a database, **History → ☁️ Online backup** lets you sign in with Google. Every past night is then saved to your account and shows up on any phone you sign in on, even if the phones are never on at the same time. Nights deleted on one phone are deleted on the others, and **Deleted nights** brings them back. You don't need an account to play, and it all still works offline. On GitHub Pages the panel doesn't appear. Setup is in [docs/hosting.md](docs/hosting.md).
 
+### Parties
+
+A party is a group you play with. Signed-in members share its past nights, stats, trophies and house rules, and nobody else sees them. You can be in several.
+
+- **Make one** under **History → ☁️ Online backup → ＋ New party** or on the Lineup tab, then **Send an invite**. Anyone with the link can join after signing in.
+- **Add past nights:** tick who's in the party and the app picks the nights they played. Check the list before adding. A night two members both have is only counted once.
+- **Tonight:** choose **Party tonight** on the Lineup tab. The party's house rules come in, and its last crew too if the lineup is empty. The night is saved to that party when it ends. Friends without an account can still join a night with a live sync code.
+- **Which player are you?** Tick every name you've played under, and those stats are added together.
+- **Nights from**, on Stats and History, picks which party you're looking at.
+- Any member can move or delete a party's nights, and deleted ones can be brought back. Live sync only passes on past nights from tonight's party.
+
 ## Install on your phone
 
 Pour Decisions is a progressive web app, so you can install it from the live site and it works offline.
