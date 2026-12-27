@@ -174,3 +174,19 @@ test("a phone that can't save says so", async () => {
   await until(async () => /couldn't save/.test(await p.innerText("#toast")), "the storage warning");
   await done(p);
 });
+
+test("a theme with two announcers has them take turns, and one alone does all the talking", async () => {
+  const MAN = "2gfDLuf2nZfSrUuWQo1W", WOMAN = "DFsSziEcElk6CchtHxRP", names = { [MAN]: "Hank Turner - Southern", [WOMAN]: "Olivia - English Latino" };
+  const run = async (ids, cfg = {}) => {
+    const asked = [], lib = ids.map((id) => ({ id, name: names[id] }));
+    const page = await open(browser, web.url, state(night(), { skin: "gta6", tab: "history", voice: true }), {
+      local: { "pd.elevenKey": "k", "pd.elevenCfg": JSON.stringify({ lib, libAt: Date.now(), ...cfg }) },
+      setup: (c) => c.route("https://api.elevenlabs.io/**", (r) => { asked.push(r.request().url().match(/text-to-speech\/(\w+)/)?.[1]); r.fulfill({ status: 200, contentType: "audio/mpeg", headers: { "access-control-allow-origin": "*" }, body: "x" }); }) });
+    const label = await page.locator("#xiThemeVoice option").first().textContent();
+    for (let i = 0; i < 3; i++) { await page.evaluate(() => document.querySelector("#voiceTest2").click()); await page.waitForTimeout(250); }
+    assert.deepEqual(page.errors, []); await page.context().close(); return { asked, label };
+  };
+  const both = await run([WOMAN, MAN]); assert.deepEqual(both.asked, [MAN, WOMAN], "each says it once, and the third time is already saved"); assert.match(both.label, /Hank Turner and Olivia, taking turns/);
+  assert.deepEqual((await run([WOMAN])).asked, [WOMAN]);
+  assert.deepEqual((await run([WOMAN, MAN], { theme: { gta6: WOMAN } })).asked, [WOMAN], "a voice picked by hand wins");
+});

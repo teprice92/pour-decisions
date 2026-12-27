@@ -3014,6 +3014,9 @@ html.has-dialog { overflow: hidden; }
     DFsSziEcElk6CchtHxRP: ["gta6"],                     // Olivia: confident Latina
     gUU37agQvEpxeWrZUIMk: ["policenauts"],              // Alaric: intense and measured
   };
+  // themes with two announcers who take turns, line by line. Each side uses its first voice that's in the library;
+  // with only one side there, that voice does all the talking (XI_PREFER above).
+  const XI_DUO = { gta6: [["2gfDLuf2nZfSrUuWQo1W", "xiyHt09wl4mDxnQ0J8kE"], ["YKcEx1L0bqgqgC6AP8gg", "DFsSziEcElk6CchtHxRP"]] };
   // backups from voices the owner already has, used when a theme's first choice above isn't in the library.
   // Checked in order, so a theme's earlier backup wins.
   const XI_BACKUP = [
@@ -3077,6 +3080,13 @@ html.has-dialog { overflow: hidden; }
     }
     return xiKnown(c.voice, c) ? c.voice : XI_VOICES[2].id;
   }
+  // the theme's two announcers, or null when it has one (or a voice was picked for it by hand)
+  function xiDuo(skin = S.skin) {
+    const c = xiCfg(), base = skinBase(skin); if (!c.match || !XI_DUO[base] || (c.theme[base] && xiKnown(c.theme[base], c))) return null;
+    const two = XI_DUO[base].map((side) => side.find((id) => xiLib(c).some((v) => v.id === id)));
+    return two.every(Boolean) ? two : null;
+  }
+  let xiTurn = 0;
   // one <audio> element, unlocked by the first tap, so phones let it play later without a tap
   const xiAudio = new Audio();
   document.addEventListener("pointerdown", function unlock() {
@@ -3085,7 +3095,7 @@ html.has-dialog { overflow: hidden; }
   });
   const xiMem = new Map();
   async function xiFetch(line) {
-    const c = xiCfg(), voice = xiVoiceFor(), tag = XI_TAGGED.has(c.model) && XI_TAGS[skinBase(S.skin)];
+    const c = xiCfg(), duo = xiDuo(), voice = duo ? duo[xiTurn++ % 2] : xiVoiceFor(), tag = XI_TAGGED.has(c.model) && XI_TAGS[skinBase(S.skin)];
     const text = tag ? `${tag} ${line}` : line, id = `${voice}|${c.model}|${text}`;
     if (xiMem.has(id)) return xiMem.get(id);
     const req = new Request(`https://pour-decisions.voice/${encodeURIComponent(id)}`);
@@ -3222,7 +3232,7 @@ html.has-dialog { overflow: hidden; }
       <label class="pick" style="align-self:flex-start"><input type="checkbox" id="xiMatch" ${c.match ? "checked" : ""}><span>Match a voice to each theme</span></label>
       <div class="row">
         <label class="field" style="flex:1 1 200px">${c.match ? "Voice for themes without a match" : "Announcer voice"}<select id="xiVoice">${opts(c.voice)}</select></label>
-        <label class="field" style="flex:1 1 200px">Voice for ${esc(themeName)}<select id="xiThemeVoice"><option value="">${c.match ? "Theme's match" : "Same as above"} (${esc(list.find((v) => v.id === xiVoiceFor())?.name || "")})</option>${opts(c.theme[base])}</select></label>
+        <label class="field" style="flex:1 1 200px">Voice for ${esc(themeName)}<select id="xiThemeVoice"><option value="">${c.match ? "Theme's match" : "Same as above"} (${esc((xiDuo() || [xiVoiceFor()]).map((id) => (list.find((v) => v.id === id)?.name || "").replace(xiDuo() ? / [-–(].*/ : "", "")).join(" and "))}${xiDuo() ? ", taking turns" : ""})</option>${opts(c.theme[base])}</select></label>
       </div>
       <div class="row">
         <label class="field" style="flex:1 1 200px">Quality<select id="xiModel">${Object.entries(XI_MODELS).map(([k, l]) => `<option value="${k}" ${k === c.model ? "selected" : ""}>${l}</option>`).join("")}</select></label>
