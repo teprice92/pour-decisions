@@ -2,7 +2,7 @@
 // The page is network-first: online, you always get the latest version from the site;
 // offline (or on a slow connection), the last saved copy opens instead.
 // Bump VERSION when the list of app files below changes.
-const VERSION = "v18";
+const VERSION = "v19";
 const CATALOG_REV = 7; // matches CATALOG_REV in index.html
 const SHELL = `pd-shell-${VERSION}`;
 const FONTS = "pd-fonts";
@@ -16,6 +16,8 @@ const SHELL_FILES = [
   "./icons/icon-maskable-512.png",
   "./icons/apple-touch-icon.png",
   "./icons/favicon-32.png",
+  "./widget/pour-app-bridge.mjs",
+  "./widget/pour-night.mjs",
 ];
 const NETWORK_TIMEOUT_MS = 3500;
 // complete game lists for the Games tab; saved in the background after install
