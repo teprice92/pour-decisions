@@ -6,13 +6,14 @@ You need free accounts on Vercel and Google Cloud. The database (Supabase) is cr
 
 1. **Add New → Project**, then import the `pour-decisions` repository. Leave the build settings alone and deploy.
 
-The version on `main` is the live site. Other branches get their own test address, listed under **Deployments**.
+2. Vercel publishes `main` unless told otherwise, and `main` is the original app on GitHub Pages, without sign-in. Open **Settings → Environments → Production → Branch Tracking**, change the branch to `claude/festive-archimedes-sc82gm`, and save. GitHub Pages keeps publishing `main`, so the original site isn't affected.
+3. Changing the branch doesn't publish it by itself. Use **Create Deployment** in the menu on the **Deployments** page and enter the same branch name. After that, every push to the branch goes live on the Vercel site.
 
 ## 2. Database (still in Vercel)
 
 1. In the project, open **Storage**, choose **Supabase**, and create a database on the free plan in a region near you. If it asks, connect it to this project for both Production and Preview.
 2. Open the new database in Supabase from there. In **SQL Editor**, paste all of [`supabase/migrations/0001_history.sql`](../supabase/migrations/0001_history.sql) and tap **Run**. Run it only once.
-3. Back in Vercel, go to **Deployments** and redeploy the branch you're testing, so it picks up the new settings.
+3. Back in Vercel, go to **Deployments** and redeploy the latest production deployment, so it picks up the new settings.
 4. Open `/api/config` on that address. It should show a URL and a publishable key. If it says `off`, it also says what's missing. In that case add `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` yourself under **Settings → Environment Variables**, with the values from Supabase's API settings, then redeploy. Never use the secret key for these.
 
 ## 3. Google sign-in
@@ -21,7 +22,7 @@ The version on `main` is the live site. Other branches get their own test addres
 2. In [Google Cloud](https://console.cloud.google.com), create a project and set up the OAuth consent screen (External). While it's in testing mode only the test users you list can sign in, so publish it before friends use it.
 3. Create an **OAuth client ID** of type **Web application**, with the Supabase callback URL as an **Authorized redirect URI**.
 4. Paste the client ID and secret into Supabase's Google page and turn the provider on.
-5. In Supabase, open **Authentication → URL Configuration**. Set **Site URL** to your Vercel address, and add that address followed by `/**` under **Redirect URLs**. Add each test address you want to sign in on the same way.
+5. In Supabase, open **Authentication → URL Configuration**. Set **Site URL** to your main Vercel address (under **Domains**, not the long one of a single deployment), and add that address followed by `/**` under **Redirect URLs**. Add each test address you want to sign in on the same way.
 
 ## Check it
 
