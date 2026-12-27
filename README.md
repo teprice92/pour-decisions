@@ -2,7 +2,7 @@
 
 A bet list app for drink nights. Everyone picks their games, you take turns spinning the wheel to see what gets played next, and the app keeps score of who won and who drank.
 
-Open `index.html` in any browser. No install or build step. Live at https://teprice92.github.io/pour-decisions/ once GitHub Pages is on (Settings → Pages → Deploy from a branch → `main` / root).
+Open `index.html` in any browser. No install or build step. Live at https://pour-decisions-sepia.vercel.app/ with sign-in and online backup. The original, without them, is at https://teprice92.github.io/pour-decisions/ once GitHub Pages is on (Settings → Pages → Deploy from a branch → `main` / root).
 
 ## How a night works
 
@@ -116,6 +116,8 @@ Everything is saved automatically in the browser you use (localStorage). Use **H
 ### Online backup
 
 When the app is hosted on Vercel with a database, **History → ☁️ Online backup** lets you sign in with Google. Every past night is then saved to your account and shows up on any phone you sign in on, even if the phones are never on at the same time. Nights deleted on one phone are deleted on the others, and **Deleted nights** brings them back. You don't need an account to play, and it all still works offline. On GitHub Pages the panel doesn't appear. Setup is in [docs/hosting.md](docs/hosting.md).
+
+Your settings are saved to your account too: game settings, house rules for nights outside a party, favorites and party tags, custom themes, mini-game lists and music links. Changes made on two phones are combined. The theme, wheel style, music and sound switches are copied to a new phone once, and after that each phone keeps its own. The ElevenLabs key, photos, tilt, the browser voice, live sync and backup-file switches stay on each phone.
 
 ### Parties
 

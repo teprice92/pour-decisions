@@ -13,7 +13,7 @@ const b64 = (x) => Buffer.from(JSON.stringify(x)).toString("base64url");
 const session = (id) => { const exp = Math.floor(Date.now() / 1000) + 36000; return { access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: id, exp, role: "authenticated" })}.c2ln`, token_type: "bearer", expires_in: 36000, expires_at: exp, refresh_token: "r-" + id, user: { id, email: `${id}@example.test`, aud: "authenticated", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01" } }; };
 const PERSONAL = (uid) => "own-" + uid;
 function fakeDb() {
-  const db = { rows: new Map(), parties: new Map(), down: false, refuse: null, writes: 0, log: [] }; let made = 0;
+  const db = { rows: new Map(), parties: new Map(), settings: new Map(), noSettings: false, down: false, refuse: null, writes: 0, log: [] }; let made = 0;
   const key = (p, id) => p + "/" + id, now = () => new Date().toISOString(), has = (p, uid) => !!db.parties.get(p)?.members.some((m) => m.uid === uid);
   db.night = (id, party = PERSONAL("ann")) => db.rows.get(key(party, id));
   db.party = (name) => [...db.parties.values()].find((p) => p.name === name);
@@ -24,6 +24,7 @@ function fakeDb() {
     if (fn === "peek_party") { const p = [...db.parties.values()].find((x) => x.invite === a.p_code); return p ? { name: p.name, members: p.members.length, mine: has(p.id, uid) } : null; }
     if (!uid) throw { code: "42501", message: "sign in first" };
     if (fn === "my_parties") { if (!db.parties.has(PERSONAL(uid))) db.addParty("Just me", [uid], { id: PERSONAL(uid), personal: true, invite: null }); return [...db.parties.values()].filter((p) => has(p.id, uid)); }
+    if (fn === "save_settings") { const row = db.settings.get(uid); if ((row?.rev || 0) !== a.p_base) return null; db.settings.set(uid, { rev: a.p_base + 1, data: a.p_data }); return a.p_base + 1; }
     if (fn === "create_party") { const p = db.addParty(a.p_name, [uid]); p.members[0].name = a.p_me; return p.id; }
     if (fn === "join_party") { const p = [...db.parties.values()].find((x) => x.invite === a.p_code); if (!p) return null; if (!has(p.id, uid)) p.members.push({ uid, name: a.p_me, names: [], owner: false }); return p.id; }
     if (fn === "move_night") {
@@ -55,6 +56,7 @@ function fakeDb() {
     if (url.pathname.startsWith("/auth/")) return json({});
     let uid = null; try { uid = JSON.parse(Buffer.from(req.headers().authorization.split(".")[1], "base64url")).sub; } catch { /* signed out */ }
     if (url.pathname.includes("/rpc/")) { const fn = url.pathname.split("/").pop(); db.log.push(fn); try { return json(rpc(uid, fn, req.postDataJSON() || {})); } catch (e) { if (!e.code) throw e; return json(e, 400); } }
+    if (url.pathname.endsWith("/settings")) return db.noSettings ? json({ code: "PGRST205", message: "no such table" }, 404) : json(db.settings.has(uid) ? [db.settings.get(uid)] : []);
     let rows = [...db.rows.values()].filter((r) => has(r.party_id, uid));
     if (q.get("deleted_at") === "is.null") rows = rows.filter((r) => !r.deleted_at);
     if (q.get("deleted_at") === "not.is.null") rows = rows.filter((r) => r.deleted_at);
@@ -223,6 +225,44 @@ test("leaving a party keeps the nights you have", async () => {
   const db = fakeDb(), f = db.addParty("Friday crew", ["ann", "bo"]); db.put(f.id, past("f1", 1, { party: f.id }));
   const p = await phone(db); await until(async () => (await ids(p)) === "f1", "the night"); await synced(p); await p.click(`#cloudBox [data-party="${f.id}"]`); await p.click("#pmLeave"); await p.click("#pmLeave");
   await until(() => db.night("f1"), "a copy of her own"); assert.equal(f.members.length, 1); assert.equal(db.night("f1", f.id).deleted_at, null, "still in the party for the others"); assert.equal(await ids(p), "f1"); await p.context().close();
+});
+
+// ---------- Settings ----------
+const look = async (p) => { const { archive, night: n, ...s } = await saved(p); return s; };
+const THEME = { id: "c_mine", label: "Mine", base: "xbox", accent: "#123456" };
+test("settings come along to a new phone, and a new phone never resets them", async () => {
+  const db = fakeDb(), a = await phone(db, [], "ann", { skin: "c_mine", customThemes: [THEME], defaultShots: 2, voice: true, subGames: { uno: ["Speed"] }, themeMusic: { "*": { kind: "youtube", url: "https://youtu.be/abcdefghijk" } }, tags: { "n64|goldeneye007": { t: "GoldenEye 007", c: "n64", fav: true } }, houseRules: [{ id: "h", text: "No phones", amt: 0.5 }] });
+  await synced(a); await a.context().close();
+  const b = await open(browser, web.url, null, { local: { "pd.auth": JSON.stringify(session("ann")) }, setup: async (c) => { await c.route("**/api/config", (r) => r.fulfill({ json: { url: SB, key: "sb_publishable_x" } })); await c.route(SB + "/**", db.route); } }); // nothing saved here at all
+  await until(async () => (await saved(b))?.defaultShots === 2, "the settings"); const s = await look(b);
+  assert.equal(s.skin, "c_mine"); assert.equal(await b.getAttribute("html", "data-skin"), "c_mine"); assert.equal(s.customThemes[0].accent, "#123456"); assert.equal(s.voice, true); assert.deepEqual(s.subGames, { uno: ["Speed"] }); assert.equal(s.themeMusic["*"][0].id, "abcdefghijk"); assert.ok(s.tags["n64|goldeneye007"].fav); assert.equal(s.houseRules[0].text, "No phones");
+  assert.equal(db.settings.get("ann").data.defaultShots, 2); assert.deepEqual(b.errors, []);
+  await b.waitForTimeout(3500); const rev = db.settings.get("ann").rev; await b.reload(); await b.waitForTimeout(1500); assert.equal(db.settings.get("ann").rev, rev, "nothing is sent when nothing changed"); await b.context().close();
+});
+test("settings changed on two phones are combined; theme and sound stay per phone", async () => {
+  const db = fakeDb(), a = await phone(db, [], "ann", { tags: {} }), b = await phone(db); await synced(a); await synced(b); await check(a); await check(b);
+  await a.click('[data-defamt="3"]'); await a.click("#confettiBtn"); await b.evaluate(() => { document.querySelector('[data-set="waterEvery"][data-val="5"]').click(); const s = document.querySelector("#skinSelect"); s.value = "halo"; s.dispatchEvent(new Event("change", { bubbles: true })); });
+  await until(() => { const d = db.settings.get("ann").data; return d.defaultShots === 3 && d.waterEvery === 5 && d.skin === "halo"; }, "both changes online");
+  await a.waitForTimeout(500); await check(a); await check(b); await settle(b, async () => (await look(b)).defaultShots === 3, "the change on the other phone"); const x = await look(a), y = await look(b);
+  for (const s of [x, y]) { assert.equal(s.defaultShots, 3); assert.equal(s.waterEvery, 5); assert.equal(s.confetti, true); }
+  assert.equal(x.skin, "xbox"); assert.equal(y.skin, "halo"); await a.context().close(); await b.context().close();
+});
+test("a deleted theme stays deleted, and nights still sync when the settings table is missing", async () => {
+  const db = fakeDb(), a = await phone(db, [past("n1")], "ann", { customThemes: [THEME, { ...THEME, id: "c_two", label: "Two" }] }), b = await phone(db); await synced(a); await check(b); await until(async () => (await look(b)).customThemes?.length === 2, "the themes");
+  await a.evaluate(() => { const s = JSON.parse(localStorage.getItem("pourDecisions.v1")); s.customThemes = s.customThemes.slice(1); localStorage.setItem("pourDecisions.v1", JSON.stringify(s)); }); await a.reload(); await until(() => db.settings.get("ann").data.customThemes.length === 1, "the delete");
+  await b.click("#cloudNow"); await until(async () => (await look(b)).customThemes.length === 1, "the delete on the other phone"); await a.context().close(); await b.context().close();
+  const old = fakeDb(); old.noSettings = true; const c = await phone(old, [past("n1")]); await until(() => old.night("n1"), "the night"); await synced(c); assert.match(await c.innerText("#cloudBox"), /Settings aren't saved online yet/); await c.context().close();
+});
+test("odd or hostile settings from the database are dropped", async () => {
+  const x = '"><img src=x onerror=window.pwned=1>', db = fakeDb();
+  db.settings.set("ann", { rev: 1, data: { defaultShots: x, wildSlices: 1e9, winnerHalf: x, skin: x, tags: { ["n64|" + "goldeneye007"]: { t: x, c: "n64", fav: true }, [x]: { t: "a", c: x } }, customThemes: [{ id: x, label: x }, { id: "c_ok", label: x, accent: x }], subGames: { uno: [x], [x]: [x] }, themeMusic: { "*": [{ url: "javascript:window.pwned=1" }] }, houseRules: [{ id: x, text: x, amt: 1 }], libHidden: x, future: 7 } });
+  const p = await phone(db); await synced(p); const s = await look(p); assert.equal(s.defaultShots, 1); assert.equal(s.wildSlices, 0); assert.equal(s.skin, "xbox"); assert.deepEqual(s.customThemes.map((t) => t.id), ["c_ok"]);
+  for (const t of ["setup", "spin", "scores", "stats", "games", "history"]) { await p.evaluate((k) => document.querySelector(`#tab-${k}`).click(), t); await p.waitForTimeout(100); }
+  assert.equal(await p.evaluate(() => window.pwned), undefined); assert.equal(db.settings.get("ann").data.future, 7, "a newer version's setting is kept"); assert.deepEqual(p.errors, []); await p.context().close();
+});
+test("sharing the app gives out the hosted address", async () => {
+  const p = await phone(fakeDb()); await synced(p); await p.click("#shareAppBtn");
+  assert.equal((await p.innerText(".share-url")).toLowerCase(), "pour-decisions-sepia.vercel.app/"); await p.context().close();
 });
 test("the server only hands out a public key", async () => {
   const { GET } = await import("../api/config.mjs"), jwt = (role) => `x.${b64({ role })}.y`, get = async (k) => { process.env.SUPABASE_URL = SB + "/"; process.env.SUPABASE_PUBLISHABLE_KEY = k; return (await GET()).json(); };

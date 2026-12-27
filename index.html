@@ -6674,7 +6674,7 @@ html.has-dialog { overflow: hidden; }
   const cloudMem = () => { try { return Object.assign({ nights: {} }, JSON.parse(lsGet(CLOUD_STORE) || "{}")); } catch { return { nights: {} }; } };
   const cloudSig = (x) => { const t = stable(Array.isArray(x) ? x : { ...x, party: undefined }); /* which party is tracked on its own */ let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
   // the database refuses NUL characters and half an emoji (left by cutting a long name short)
-  const cloudNow = () => histSig() + (partyOf(N()) && !rulesEdit ? cloudSig(houseRules()) : ""); // changes when there's something to send
+  const cloudNow = () => histSig() + (partyOf(N()) && !rulesEdit ? cloudSig(houseRules()) : "") + cloudSig(prefsNow()); // changes when there's something to send
   const cloudData = (x) => JSON.parse(JSON.stringify(x, (k, v) => (typeof v === "string" ? v.replace(/\0/g, "").replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length > 1 ? m : "")) : v)));
   function cloudLoad(cfg) {
     if (Cloud.sb) return Promise.resolve(Cloud.sb);
@@ -6722,7 +6722,77 @@ html.has-dialog { overflow: hidden; }
   }
   function cloudQueue(ms = 2500) {
     if (!Cloud.user || Cloud.state === "ask") return;
+    if (Cloud.busy) { Cloud.again = true; return; } // changed while checking: look once more after
     clearTimeout(Cloud.timer); Cloud.timer = setTimeout(() => { if (cloudNow() !== Cloud.sig) cloudSync(); }, ms);
+  }
+  // ---------- Settings, saved to the account ----------
+  // PREFS stay the same on every phone the person signs in on. STARTERS (looks and sound) only fill in a phone that
+  // hasn't changed them yet, so a new theme on one phone doesn't flip the TV in the middle of a night; after that each
+  // phone keeps its own, and the account remembers the last change for the next new phone. Each key has its default.
+  // Tilt, which voices a phone has, live sync, backup files, photos and the ElevenLabs key and settings stay on the phone.
+  // mem.prefs is { rev, base }: base is what was last agreed, so changes made on two phones are merged (merge3).
+  const PREFS = { defaultShots: 1, winnerHalf: false, wildSlices: 2, wildEnabled: {}, betStake: 0.5, streakBonus: 0.5, waterEvery: 3, confetti: true, vibrate: true, animArt: true, prevOn: true,
+    libHidden: [], tags: {}, customThemes: [], subGames: {}, themeMusic: {}, houseRules: null };
+  const STARTERS = { skin: "xbox", sound: true, music: false, musicVol: 40, voice: false, wheelStyle: "big", tmPick: {}, tmRotate: {} };
+  const PREF_KEYS = [...Object.keys(PREFS), ...Object.keys(STARTERS)], prefDefault = (k) => (k in PREFS ? PREFS[k] : STARTERS[k]);
+  const PREF_NUM = { defaultShots: 20, wildSlices: 3, betStake: 5, streakBonus: 5, waterEvery: 20, musicVol: 100 }; // highest value taken
+  const stockRules = (l) => !l || (l.length === 2 && l[0].text === RULE_IDEAS[2][0] && l[0].amt === 1 && l[1].text === RULE_IDEAS[1][0] && l[1].amt === 0.25);
+  // makes one setting safe and tidy, whether it's from this phone or the database; anything odd becomes the default
+  function cleanPref(k, v) {
+    const d = prefDefault(k), map = (fn) => Object.fromEntries(Object.entries(v).filter(([key]) => /^[\w*|-]{1,200}$/.test(key) && key !== "__proto__").map(([key, x]) => [key, fn(x, key)]).filter(([, x]) => x !== undefined));
+    if (v == null) return d;
+    if (k === "houseRules") { const l = cleanRules(v); return stockRules(l) ? null : l; }
+    if (k === "customThemes") return Array.isArray(v) ? v.filter((t) => t && /^c_[a-z0-9]+$/.test(t.id || "")).slice(0, 60).map(cleanTheme) : d;
+    if (k === "libHidden") return Array.isArray(v) ? v.filter((x) => typeof x === "string").map((x) => x.slice(0, 300)) : d;
+    if (k === "skin") return typeof v === "string" && (SKINS[v] ? !SKINS[v].custom || /^c_[a-z0-9]+$/.test(v) : /^c_[a-z0-9]+$/.test(v)) ? v : d;
+    if (k === "wheelStyle") return v === "classic" ? v : d;
+    if (typeof d === "boolean") return typeof v === "boolean" ? v : d;
+    if (typeof d === "number") return Number.isFinite(v) && v >= 0 && v <= PREF_NUM[k] ? v : d;
+    if (!plain(v)) return d;
+    if (k === "wildEnabled" || k === "tmRotate") return map((x) => !!x);
+    if (k === "tmPick") return map((x) => (typeof x === "string" ? x.slice(0, 200) : undefined));
+    if (k === "subGames") return map((x) => (Array.isArray(x) ? x.filter((y) => typeof y === "string").map((y) => y.slice(0, 80)) : undefined));
+    if (k === "tags") return map((x) => { if (!plain(x) || typeof x.t !== "string" || !CATALOG.some((c) => c.id === x.c)) return undefined; const o = { t: x.t.slice(0, 200), c: x.c }; if (x.fav) o.fav = true; if (typeof x.party === "boolean") o.party = x.party; return o; });
+    if (k === "themeMusic") return map((l) => { const out = (Array.isArray(l) ? l : [l]).map((x) => { const m = x && parseMusicLink(x.url); if (!m) return null; if (x.name) m.name = String(x.name).slice(0, 40); if (Number.isFinite(x.named)) m.named = x.named; return m; }).filter(Boolean); return out.length ? out : undefined; });
+    return d;
+  }
+  // house rules here are the ones for nights outside a party. While phones share a live night they belong to that night, so they're left alone.
+  const rulesHeld = () => !!S.sync || rulesEdit;
+  const prefNow = (k, base) => cleanPref(k, k === "houseRules" ? (rulesHeld() ? base?.houseRules : partyOf(N()) ? (S.partyRules || {})[""] : S.houseRules) : S[k]);
+  const prefsNow = (base) => Object.fromEntries(PREF_KEYS.map((k) => [k, prefNow(k, base)]));
+  function setPref(k, v) {
+    if (k === "houseRules") { if (rulesHeld()) return; const l = v ? JSON.parse(JSON.stringify(v)) : undefined; if (partyOf(N())) (S.partyRules = S.partyRules || {})[""] = l; else if (l) S.houseRules = l; else delete S.houseRules; return; }
+    if (k === "themeMusic") { // tell live sync too, or it would bring removed links back
+      const keys = (m) => Object.entries(m || {}).flatMap(([t, l]) => (Array.isArray(l) ? l : [l]).map((x) => t + "|" + linkKey(x))), now = new Set(keys(v));
+      S.musicGone = [...(S.musicGone || []).filter((g) => !now.has(g)), ...keys(S.themeMusic).filter((g) => !now.has(g))].slice(-300);
+    }
+    S[k] = JSON.parse(JSON.stringify(v));
+  }
+  async function prefsSync(mem, ask, sb) {
+    const saved = (await ask(sb.from("settings").select("data,rev").limit(1)))[0], raw = saved ? saved.data : {};
+    const had = mem.prefs || null, base = had?.base, ours = prefsNow(base), out = {}, seen = {};
+    let changed = false;
+    PREF_KEYS.forEach((k) => {
+      const d = prefDefault(k), mine = ours[k], theirs = cleanPref(k, raw[k]);
+      let next;
+      if (k === "houseRules" && rulesHeld()) { out[k] = theirs; seen[k] = had ? base[k] : null; return; }
+      if (k in STARTERS) {
+        next = !had && same(mine, d) ? theirs : mine; // only a phone still on the default takes it
+        out[k] = (had ? same(mine, base[k]) : saved && !same(theirs, d)) ? theirs : next;
+      } else {
+        next = k === "houseRules" && (!had || !mine || !theirs) ? (had ? merge3(base[k], mine, theirs, "pending") : theirs || mine) : merge3(had ? base[k] : d, mine, theirs, k);
+        next = out[k] = cleanPref(k, next);
+      }
+      seen[k] = next;
+      if (!same(next, mine)) { setPref(k, next); changed = true; }
+    });
+    if (changed) { if (draft) registerCustomThemes(); else applySkin(); syncMusicBtn(); syncVoiceBtn(); save(); renderWhenFree(); }
+    let rev = saved ? saved.rev : 0;
+    if (!saved || PREF_KEYS.some((k) => !same(out[k], cleanPref(k, raw[k])))) {
+      rev = await ask(sb.rpc("save_settings", { p_data: cloudData({ ...raw, ...out }), p_base: rev })); // keys from a newer version are kept
+      if (!rev) { Cloud.again = true; return; } // another phone saved first: merge with that next, from the same base
+    }
+    mem.prefs = { rev, base: seen };
   }
   async function cloudSync() {
     if (!Cloud.sb || !Cloud.user || Cloud.state === "ask") return;
@@ -6750,6 +6820,8 @@ html.has-dialog { overflow: hidden; }
       if (!self) throw new Error("no personal party");
       const home = (x) => (mine.has(x.party) ? x.party : self); // where a night belongs: its party, or this person's own if they aren't in it
       await partyRulesSync(mem, ask, sb);
+      try { await prefsSync(mem, ask, sb); Cloud.prefs = "ok"; }
+      catch (e) { if (!e.code || gone()) throw e; Cloud.prefs = /^(PGRST20\d|42P01|42883)$/.test(e.code) ? "missing" : "error"; } // nights still go through
       const rows = new Map();
       for (let from = 0; ; from += 1000) {
         const part = await ask(sb.from("nights").select("party_id,id,rev,deleted_at").order("party_id").order("id").range(from, from + 999));
@@ -6838,12 +6910,12 @@ html.has-dialog { overflow: hidden; }
     if (!Cloud.user && !Cloud.sb && lsGet(CLOUD_AUTH)) return head + `<div class="muted">You're signed in. ${navigator.onLine === false ? "Your nights are safe on this phone and get sent when you're back online." : "Connecting…"}</div>`;
     if (!Cloud.user) return head + `<div class="muted">Sign in to save every past night to your account, so they survive a lost phone or a cleared browser and show up on your other phones. This phone's ${S.archive.length ? `${S.archive.length} past night${S.archive.length === 1 ? "" : "s"} get` : "nights get"} added too.</div>
       <div class="row"><button class="btn primary cloud-in" type="button" id="cloudIn">Continue with Google</button></div>
-      <div class="muted" style="font-size:.85rem">You don't need an account to play. Photos, settings and the ElevenLabs key stay on this phone. Whoever runs this site's database can read saved nights.</div>`;
+      <div class="muted" style="font-size:.85rem">Your settings, custom themes, lists and music links are saved to it too. You don't need an account to play. Photos and the ElevenLabs key stay on this phone. Whoever runs this site's database can read saved nights.</div>`;
     const who = `<div class="muted">Signed in as <b>${esc(Cloud.user.email || "you")}</b></div>`, out = `<button class="btn ghost" type="button" id="cloudOut">Sign out</button>`;
     if (Cloud.state === "ask") return head + who + `<div class="note">This phone's nights were backed up to a different account. Add its ${S.archive.length} past night${S.archive.length === 1 ? "" : "s"} to this one too?</div><div class="row"><button class="btn primary" type="button" id="cloudAdd">Add them to this account</button>${out}</div>`;
     const m = cloudMem(), n = m.count || 0, t = m.at ? new Date(m.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
     return head + who + `<div id="cloudStatus" role="status">${Cloud.state === "busy" ? "Checking…" : Cloud.state === "error" ? esc(Cloud.msg) : `✓ ${n} past night${n === 1 ? "" : "s"} saved online`}</div>
-      <div class="muted" style="font-size:.85rem">${t ? `Last checked ${esc(t)}. ` : ""}Tonight is added when you end it.</div>
+      <div class="muted" style="font-size:.85rem">${t ? `Last checked ${esc(t)}. ` : ""}Tonight is added when you end it.${Cloud.prefs === "ok" ? " Your settings, themes, lists and music links are saved too." : Cloud.prefs === "missing" ? " Settings aren't saved online yet: this site's database still needs its settings file (0002)." : Cloud.prefs === "error" ? " Settings couldn't be saved online, so they're only on this phone for now." : ""}</div>
       <div class="row"><button class="btn" type="button" id="cloudNow" ${Cloud.state === "busy" ? "disabled" : ""}>Check now</button>${out}</div>
       ${partyListHTML()}
       ${Cloud.bin.length ? `<div class="row"><button class="btn small ghost" type="button" id="cloudBin" aria-expanded="${Cloud.binOpen}">Deleted nights</button></div>` : ""}
@@ -7089,7 +7161,7 @@ html.has-dialog { overflow: hidden; }
   // ---------- Share the app ----------
   // An installed app has no address bar, so this hands friends the site link: the phone's share sheet,
   // a copy button, and a QR code to scan across the table. The invite line follows the current theme.
-  const APP_URL = "https://teprice92.github.io/pour-decisions/";
+  const APP_URL = "https://pour-decisions-sepia.vercel.app/"; // the original on GitHub Pages shares itself instead
   const QR_SRC = "https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js";
   const appUrl = () => (/\.github\.io$/.test(location.hostname) ? location.origin + location.pathname.replace(/index\.html$/, "") : APP_URL);
   const inviteText = () => `Pour Decisions: ${SKINS[S.skin].tagline.replace(/^Bet list night · /, "")}. Spin the wheel for games, bet on who wins, pour the shots.`;
