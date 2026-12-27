@@ -4,6 +4,6 @@
 set -e
 cd "$(dirname "$0")"; DB=pd_rules_test
 psql -qd postgres -c "drop database if exists $DB" -c "create database $DB"
-psql -qtAd $DB -o /dev/null -v ON_ERROR_STOP=1 -f stub.sql $(for f in ../migrations/*.sql; do echo "-f $f"; done) -f rules.sql -f settings.sql
+psql -qtAd $DB -o /dev/null -v ON_ERROR_STOP=1 -f stub.sql $(for f in ../migrations/*.sql; do echo "-f $f"; done) -f rules.sql -f settings.sql -f live.sql
 psql -qd postgres -c "drop database $DB"
 echo "Database rules OK"

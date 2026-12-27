@@ -2681,7 +2681,7 @@ html.has-dialog { overflow: hidden; }
       saveFailed = true;
     }
     if (S.sync && window.pdSyncReady) syncQueue(); // the sync module loads after the first saves
-    if (window.pdCloudReady) cloudQueue();
+    if (window.pdCloudReady) { cloudQueue(); liveSoon(); }
   }
 
   // Nights and rules that come from outside this phone (links, live sync, backups) go through cleanNight before they
@@ -6252,7 +6252,9 @@ html.has-dialog { overflow: hidden; }
   const CODE_ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   const Sync = { client: null, key: null, topic: null, v: 0, last: "", canon: null, snaps: new Map(), vers: new Map(), inflight: null, force: false, heard: false, histLast: "", musicLast: "", applying: false, peers: new Set(), status: "off", timer: null, joining: false, prefill: "" };
   if (!S.deviceId) { S.deviceId = uid() + uid(); save(); }
-  const normCode = (t) => { const c = String(t || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); return /^[A-Z2-9]{6}[1-3]$/.test(c) ? c : null; };
+  // seven characters ending in a relay's number, or eight ending in 4 for a night shared through the database
+  const normCode = (t) => { const c = String(t || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); return /^([A-Z2-9]{6}[1-3]|[A-Z2-9]{7}4)$/.test(c) ? c : null; };
+  const isLive = (code) => String(code || "").length === 8;
   const relayFor = (code) => devSetting("pd.syncRelay") || SYNC_RELAYS[+code.slice(-1) - 1];
   const syncSnap = () => JSON.stringify({ night: S.night, rules: S.houseRules || null });
   const SYNC_BASE = "pd.syncBase";
@@ -6349,7 +6351,7 @@ html.has-dialog { overflow: hidden; }
     return unpackBytes(plain[0], plain.slice(1));
   }
   async function histPush() {
-    if (!S.sync || !histOn() || !Sync.client || !Sync.client.connected) return;
+    if (!S.sync || S.sync.crew || !histOn() || !Sync.client || !Sync.client.connected) return;
     const sig = histSig() + "|" + partyOf(N()); if (sig === Sync.histLast) return;
     Sync.histLast = sig;
     let nights = histShare(), msg;
@@ -6429,14 +6431,14 @@ html.has-dialog { overflow: hidden; }
     const topic = "pourdecisions/v1/" + [...(await h("pour-decisions room " + code))].slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("");
     return { key, topic };
   }
-  async function seal(obj) {
+  async function seal(obj, key = Sync.key) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, Sync.key, new TextEncoder().encode(JSON.stringify(obj))));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(obj))));
     const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return out;
   }
-  async function unseal(buf) {
+  async function unseal(buf, key = Sync.key) {
     const b = new Uint8Array(buf);
-    return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, Sync.key, b.slice(12))));
+    return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, key, b.slice(12))));
   }
   function syncDisconnect() {
     clearTimeout(Sync.inflight?.timer); Sync.inflight = null;
@@ -6444,6 +6446,7 @@ html.has-dialog { overflow: hidden; }
     if (c) { try { if (c.connected) c.publish(`${Sync.topic}/here/${S.deviceId}`, new Uint8Array(0), { retain: true }); c.end(false); } catch { /* already gone */ } }
   }
   async function syncConnect(code, timeout = 9000) {
+    if (isLive(code)) return liveConnect(code);
     const mq = await loadMqtt(), { key, topic } = await syncKeys(code);
     syncDisconnect();
     Object.assign(Sync, { key, topic, peers: new Set([S.deviceId]), status: "connecting" }); syncUI();
@@ -6483,7 +6486,7 @@ html.has-dialog { overflow: hidden; }
       return;
     }
     if (tp.endsWith("/history")) {
-      if (!histOn() || !msg.length) return;
+      if (!histOn() || !msg.length || S.sync?.crew) return; // a party's past nights come from the online backup
       let h; try { h = await unsealHist(msg); } catch { return; }
       if (h && h.from !== S.deviceId) { mergeHistory(h); histPush(); } // send back anything the other phone was missing
       return;
@@ -6505,12 +6508,19 @@ html.has-dialog { overflow: hidden; }
     if (prev && prev.id === m.id) { if (Sync.force) syncQueue(); return; } // the retained copy of what we already have
     const stale = !!prev && m.parent !== prev.id && Sync.snaps.has(m.parent);
     const canon = stale ? mergeShared(Sync.snaps.get(m.parent), prev.data, m.data) : m.data;
+    if (prev && !Sync.joining && liveEndedHere(prev.data)) { // this phone already ended the night: what the others added goes into its copy in History
+      const old = liveEndedHere(prev.data), merged = mergeShared(prev.data, canon, { night: old, rules: canon.rules }).night;
+      dropPics(merged); S.archive[S.archive.indexOf(old)] = merged; setCanon(m.id, canon, m.v); save(); return syncQueue();
+    }
+    const again = Sync.joining && Sync.client?.live && N().id === m.data.night.id; // back on a night this phone had stopped syncing: put both copies together
+    if (again) Sync.joining = false;
     const mine = shared(), joining = Sync.joining;
     // this phone's unsent changes go on top; with nothing agreed yet (just joined, or first run), the shared night is taken as it is
-    const base = prev ? prev.data : echo ? m.data : null, next = joining || !base ? canon : mergeShared(base, canon, mine);
+    const base = prev ? prev.data : echo ? m.data : again ? { night: null, rules: null } : null, next = joining || !base ? canon : mergeShared(base, canon, mine);
     setCanon(m.id, canon, m.v);
     // what's on the relay now is missing something that was merged here. Its sender fixes that right away; the others wait a moment in case it does.
     Sync.force = stale && !same(canon, m.data);
+    if (S.sync?.crew && next.night.ended) return liveEnd(JSON.parse(JSON.stringify(next)));
     if (!same(next, mine)) applyRemote(JSON.parse(JSON.stringify(next))); // a copy: the live night gets edited in place, the agreed one must not
     Sync.last = stable(canon);
     if (Sync.force || stable(shared()) !== Sync.last) syncQueue(echo || !Sync.force ? 250 : 900 + randInt(1200));
@@ -6520,6 +6530,8 @@ html.has-dialog { overflow: hidden; }
     if (joining) {
       Sync.joining = false;
       if (old.started && !old.sample && old.id !== obj.night.id) { old.ended = Date.now(); old.pending = null; dropPics(old); S.archive.push(old); }
+      const from = partyOf(old), to = partyOf(obj.night);
+      if (from !== to) { (S.partyRules = S.partyRules || {})[from] = houseRules(); rulesBase(to); delete S.partyView; }
     }
     Sync.applying = true;
     S.night = obj.night; if (obj.rules) S.houseRules = obj.rules;
@@ -6556,6 +6568,7 @@ html.has-dialog { overflow: hidden; }
   async function syncPush() {
     if (!S.sync || !Sync.client || !Sync.client.connected) return;
     histPush(); musicPush();
+    if (Sync.client.live) return livePush();
     if (Sync.joining || Sync.inflight) return; // when our last message comes back, anything newer goes out
     const snap = syncSnap(), d = JSON.parse(snap), sig = stable(d);
     if (sig === Sync.last && !Sync.force) return;
@@ -6567,6 +6580,7 @@ html.has-dialog { overflow: hidden; }
     if (Sync.client === client) client.publish(`${Sync.topic}/state`, body, { retain: true, qos: 1 });
   }
   async function syncStart() {
+    if (Cloud.user && Cloud.raw) try { if (await liveOpen(partyBy(N().party)?.id || "")) return S.sync.code; if (Live.clash) return ""; } catch { /* use a relay instead */ }
     const tries = devSetting("pd.syncRelay") ? [1] : [1, 2, 3];
     for (const relay of tries) {
       const code = Array.from({ length: 6 }, () => CODE_ABC[randInt(CODE_ABC.length)]).join("") + relay;
@@ -6581,16 +6595,17 @@ html.has-dialog { overflow: hidden; }
   }
   async function syncJoin(raw) {
     const code = normCode(raw); if (!code) throw new Error("code");
+    if (isLive(code)) return liveJoin(code);
     syncReset(); Sync.last = stable(shared()); Sync.joining = true; // never push this phone's night over the shared one
     await syncConnect(code);
     S.sync = { code }; save();
     setTimeout(() => { if (Sync.joining && S.sync?.code === code) { Sync.joining = false; toast("Connected, but no shared night was found for that code yet."); syncUI(); } }, 5000);
   }
-  function syncLeave() { syncDisconnect(); syncReset(); S.sync = null; save(); syncUI(); toast("This phone stopped syncing. The night stays here."); }
+  function syncLeave() { if (S.sync?.crew) S.liveOff = N().id; syncDisconnect(); syncReset(); S.sync = null; save(); syncUI(); toast("This phone stopped syncing. The night stays here."); }
   function syncUI() {
     const b = $("#syncBtn"); if (!b) return;
     const on = !!S.sync, n = Sync.peers.size;
-    b.querySelector(".lbl").textContent = !on ? "Sync" : Sync.status === "on" ? `${n} phone${n === 1 ? "" : "s"}` : "Reconnecting…";
+    b.querySelector(".lbl").textContent = !on ? "Sync" : Sync.status === "on" ? (n === 1 && Sync.client?.live && !Sync.client.rt ? "On" : `${n} phone${n === 1 ? "" : "s"}`) : "Reconnecting…";
     b.setAttribute("aria-pressed", String(on)); b.classList.toggle("sync-live", on && Sync.status === "on");
     // the icon carries the state on phones, where the label is hidden: a count badge once other phones are linked
     const st = !on ? "off" : Sync.status !== "on" ? "wait" : n > 1 ? "linked" : "alone";
@@ -6616,18 +6631,20 @@ html.has-dialog { overflow: hidden; }
   function syncHTML() {
     if (!S.sync) {
       return `<div class="muted">Play on several phones at once. Everyone sees the same lineup, wheel, rounds, shots and house rules, and changes show up on every phone within a second or two.</div>
-        ${histToggleHTML()}
+        ${liveBannerHTML()}
+        ${partyBy(N().party) ? `<div class="note">${N().started ? `This night can be on every phone in <b>${esc(partyBy(N().party).name)}</b>.` : `Tonight is for <b>${esc(partyBy(N().party).name)}</b>. Once it starts, its members see it when they open the app.`}</div>` : histToggleHTML()}
         <div class="row"><button class="btn primary" type="button" id="syncStartBtn">Start a shared night</button></div>
         <div class="muted" style="font-size:.88rem">Shares this phone's night with a code you can send to the others.</div>
         <div class="eyebrow">Or join one</div>
         <div class="row"><input type="text" id="syncCode" placeholder="Code, like K7M2QX1" maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false" value="${esc(Sync.prefill)}" style="flex:1 1 160px"><button class="btn" type="button" id="syncJoinBtn">Join</button></div>
-        <div class="muted" style="font-size:.85rem">Joining switches this phone to the shared night. If you were in the middle of a night here, it's saved to History first. Updates travel through a free public relay, encrypted with the code, so only phones with the code can read them. Photos stay on the phone that took them. Settings, themes and music stay per phone.</div>`;
+        <div class="muted" style="font-size:.85rem">Joining switches this phone to the shared night. If you were in the middle of a night here, it's saved to History first. ${Cloud.user ? "Updates go through this site's database. " : "Updates travel through a free public relay. "}They're encrypted with the code. Photos stay on the phone that took them. Settings, themes and music stay per phone.</div>`;
     }
     const n = Sync.peers.size, code = S.sync.code;
-    return `<div class="sync-code num" aria-label="Code ${code.split("").join(" ")}">${code.slice(0, 3)} ${code.slice(3)}</div>
-      <div class="muted" style="text-align:center">${Sync.status === "on" ? `Connected · ${n} phone${n === 1 ? "" : "s"} on this night` : Sync.status === "connecting" ? "Connecting…" : "Reconnecting… changes are saved here and sent when it's back."}</div>
+    const crew = S.sync.crew, pn = partyBy(S.sync.party)?.name, cut = isLive(code) ? 4 : 3;
+    return `${crew ? `<div class="note">${pn ? `Everyone in <b>${esc(pn)}</b> can join from their own phone: they open the app and tonight's game is there.` : "You're on a party's night."} Friends without an account can use the code.</div>` : ""}<div class="sync-code num" aria-label="Code ${code.split("").join(" ")}">${code.slice(0, cut)} ${code.slice(cut)}</div>
+      <div class="muted" style="text-align:center">${Sync.status === "on" ? (Sync.client?.live && !Sync.client.rt ? "Connected · checking for changes every few seconds" : `Connected · ${n} phone${n === 1 ? "" : "s"} on this night`) : Sync.status === "connecting" ? "Connecting…" : "Reconnecting… changes are saved here and sent when it's back."}</div>
       <div class="row" style="justify-content:center"><button class="btn primary" type="button" id="syncShare">Share invite link</button><button class="btn" type="button" id="syncCopy">Copy code</button></div>
-      ${histToggleHTML()}
+      ${crew ? "" : histToggleHTML()}
       <div class="muted" style="font-size:.85rem">Others open the link, or tap 📡 Sync and enter the code. Anyone can record: changes made at the same moment, or while a phone was offline, are combined. If two phones change the very same thing, the later one counts.</div>
       <div class="row"><button class="btn ghost danger" type="button" id="syncLeaveBtn">Stop syncing on this phone</button></div>`;
   }
@@ -6637,14 +6654,14 @@ html.has-dialog { overflow: hidden; }
     const b = e.target.closest("button"); if (!b || sheetKind !== "sync") return;
     if (b.id === "syncStartBtn") {
       b.disabled = true; b.textContent = "Connecting…";
-      try { await syncStart(); renderSheet(); toast("Shared night started. Send the code to the others."); }
+      try { const code = await syncStart(); if (!code) return; renderSheet(); toast("Shared night started. Send the code to the others."); }
       catch { renderSheet(); toast("Couldn't reach a sync relay. Check the internet connection and try again."); }
     } else if (b.id === "syncJoinBtn") {
       const raw = $("#syncCode").value; Sync.prefill = raw;
-      if (!normCode(raw)) { toast("That code should be 7 letters and numbers, like K7M2QX1"); $("#syncCode").focus(); return; }
+      if (!normCode(raw)) { toast("That code should be 7 or 8 letters and numbers, like K7M2QX1"); $("#syncCode").focus(); return; }
       b.disabled = true; b.textContent = "Joining…";
       try { await syncJoin(raw); Sync.prefill = ""; renderSheet(); }
-      catch { Sync.joining = false; renderSheet(); toast("Couldn't connect. Check the code and the internet connection."); }
+      catch (x) { Sync.joining = false; renderSheet(); toast(x?.message === "none" ? "No shared night has that code. It may be over." : x?.message === "nohost" ? `That code only works at ${APP_URL.replace(/^https:\/\/|\/$/g, "")}` : "Couldn't connect. Check the code and the internet connection.", 4000); }
     } else if (b.id === "syncShare" || b.id === "syncCopy") {
       const code = S.sync.code, url = location.href.split("#")[0] + "#join=" + code;
       if (b.id === "syncShare" && navigator.share) { try { await navigator.share({ title: "Join our Pour Decisions night", text: `Join our drinking night on Pour Decisions. Code ${code}`, url }); return; } catch { return; } }
@@ -6655,12 +6672,206 @@ html.has-dialog { overflow: hidden; }
   function syncResume() {
     if (!S.sync || Sync.client) return;
     // pick up from the night the phones last agreed on: the relay's copy arrives first, then our unsent changes go on top
-    const code = S.sync.code; syncReset(code); if (Sync.canon) Sync.last = stable(Sync.canon.data);
-    syncConnect(code).then(() => setTimeout(() => { if (!Sync.heard) Sync.force = true; syncPush(); }, 1500)).catch(() => { Sync.status = "reconnecting"; syncUI(); });
+    const code = S.sync.code; if (Sync.resuming) return;
+    Sync.resuming = true; Sync.tried = Date.now();
+    syncReset(code); if (Sync.canon) Sync.last = stable(Sync.canon.data);
+    syncConnect(code).then(() => { if (!isLive(code)) setTimeout(() => { if (!Sync.heard) Sync.force = true; syncPush(); }, 1500); }).catch(() => { Sync.status = "reconnecting"; syncUI(); }).finally(() => { Sync.resuming = false; });
   }
-  window.addEventListener("online", syncResume);
-  setInterval(() => { if (S.sync && !Sync.client) syncResume(); }, 20000);
+  window.addEventListener("online", () => { if (Sync.client?.live) Sync.client.pull().catch(() => {}); else syncResume(); });
+  setInterval(() => { if (S.sync && !Sync.client && (isLive(S.sync.code) || Date.now() - Sync.tried > 19000)) syncResume(); }, 5000);
   window.pdSyncReady = true;
+
+  // ---------- Live sync through the database ----------
+  // On a host with a database, a shared night is a row in the `live` table (supabase/migrations/0003), still encrypted
+  // with its code. The merging above is the same; only how a change travels differs. A phone saves with the rev it last
+  // saw. If another phone saved first, the database refuses and hands back the newer night, which is merged and sent
+  // again, so nothing is overwritten. A realtime channel only says "something changed"; without one, phones look every few seconds.
+  // S.sync = { code, crew: true for a party's room, party: its id if this person is in it }. A party's night opens its
+  // room by itself (liveAuto), and members are offered it when they open the app (liveLook). When it ends, the ended
+  // night is sent as it is: each phone puts it in History, starts a fresh lineup of its own and lets go of the room.
+  const Live = { list: [], busy: false, missing: false, clash: "", keep: null, timer: null, next: 0, at: 0, asked: false };
+  const LIVE_AGE = 18 * 36e5; // same as in live_open
+  const liveClean = (d) => ({ night: cleanNight(JSON.parse(JSON.stringify(d.night))), rules: cleanRules(d.rules) });
+  const livePlaying = (n) => !!n.started && !n.ended;
+  // the shared night, if this phone has ended it (and isn't just on to the next one with the same people)
+  function liveEndedHere(data) {
+    if (!S.sync?.crew || !data?.night || N().id === data.night.id || (N().started && (N().party || "") === (data.night.party || ""))) return null;
+    return S.archive.find((x) => x.id === data.night.id) || null;
+  }
+  function liveDrop() { syncDisconnect(); syncReset(); S.sync = null; save(); syncUI(); }
+  async function liveConnect(code) {
+    if (!Cloud.cfg) await cloudCfg();
+    if (!Cloud.cfg) throw new Error("nohost");
+    const sb = await cloudLoad(Cloud.cfg), { key, topic } = await syncKeys(code), room = topic.split("/").pop(), me = S.deviceId;
+    syncDisconnect();
+    Object.assign(Sync, { key, topic, peers: new Set([me]), status: "connecting" }); syncUI();
+    let fails = 0, retry = null, tick = null, dead = false, pulling = null, again = false;
+    const c = { live: true, connected: false, rt: false, rev: 0, xrev: 0, at: 0 };
+    c.call = async (fn, args) => {
+      let t; const late = new Promise((_, rej) => { t = setTimeout(() => rej(new Error("timeout")), 12000); });
+      try { const r = await Promise.race([sb.rpc(fn, { p_room: room, ...args }), late]); if (r.error) throw r.error; return r.data; } finally { clearTimeout(t); }
+    };
+    c.lost = () => {
+      if (dead) return; c.connected = false; Sync.status = "reconnecting"; syncUI();
+      clearTimeout(retry); retry = setTimeout(() => c.pull().catch(() => {}), Math.min(20000, 2000 * ++fails));
+    };
+    c.take = async (r) => { // a newer night from the database
+      if (dead || !r.body || r.rev <= c.rev) return;
+      let raw = null; try { raw = await unseal(unb64u(r.body), key); } catch { /* unreadable */ }
+      const night = raw && cleanNight(raw.night); if (dead || r.rev <= c.rev) return;
+      if (Sync.joining && (!night || night.ended)) throw new Error("none");
+      c.rev = r.rev; if (!night) { Sync.force = true; return syncQueue(); } // damaged: send this phone's copy
+      onShared({ v: +raw.v || 0, from: String(raw.from), id: typeof raw.id === "string" ? raw.id : uid(), parent: Sync.canon?.id || null, data: { night, rules: cleanRules(raw.rules) } });
+    };
+    const look = async () => {
+      const r = await c.call("live_get", { p_rev: c.rev, p_xrev: c.xrev }); if (dead) return;
+      c.at = Date.now(); if (!r) { if (Sync.joining) throw new Error("none"); return liveGone(); }
+      const info = { code, ...(r.crew ? { crew: true } : {}), ...(/^[\w-]{1,64}$/.test(r.party || "") ? { party: r.party } : {}) };
+      if (!same(S.sync, info)) { S.sync = info; Sync.applying = true; save(); Sync.applying = false; }
+      await c.take(r); if (dead) return;
+      if (r.xrev > c.xrev) { c.xrev = r.xrev; for (const [k, b] of [["history", r.hist], ["music", r.music]]) if (b) await onSyncMessage(`${topic}/${k}`, unb64u(b)); }
+      fails = 0; if (!c.connected) { c.connected = true; Sync.status = "on"; syncUI(); syncPush(); }
+    };
+    c.pull = () => {
+      if (pulling) { again = true; return pulling; }
+      return (pulling = look().catch((e) => { if (e.message === "none") throw e; c.lost(); throw e; }).finally(() => { pulling = null; if (again && !dead) { again = false; c.pull().catch(() => {}); } }));
+    };
+    c.nudge = () => { if (c.rt) ch.send({ type: "broadcast", event: "x", payload: {} }); };
+    c.publish = async (tp, bytes) => { // past nights and music links
+      const kind = tp.split("/").pop(); if (kind !== "history" && kind !== "music") return;
+      try { const x = await c.call("live_extra", { p_kind: kind, p_body: b64u(bytes) }); if (x === c.xrev + 1) c.xrev = x; c.nudge(); } catch { Sync[kind === "music" ? "musicLast" : "histLast"] = ""; }
+    };
+    const seen = () => { if (!document.hidden) c.pull().catch(() => {}); };
+    c.end = () => { dead = true; c.connected = false; clearTimeout(retry); clearInterval(tick); document.removeEventListener("visibilitychange", seen); sb.removeChannel(ch); };
+    const ch = sb.channel("pd-live-" + room, { config: { broadcast: { self: false }, presence: { key: me } } })
+      .on("broadcast", { event: "x" }, () => c.pull().catch(() => {}))
+      .on("presence", { event: "sync" }, () => { if (!dead) { Sync.peers = new Set([me, ...Object.keys(ch.presenceState())]); syncUI(); } });
+    Sync.client = c;
+    try { await c.pull(); } catch (e) { c.end(); if (Sync.client === c) Sync.client = null; throw e; }
+    if (dead) return;
+    ch.subscribe((st) => { if (dead) return; c.rt = st === "SUBSCRIBED"; if (c.rt) { ch.track({ on: 1 }); seen(); } syncUI(); });
+    tick = setInterval(() => { if (Date.now() - c.at > (c.rt ? 25000 : 4000) && c.connected) seen(); }, 1000);
+    document.addEventListener("visibilitychange", seen);
+  }
+  async function livePush() {
+    if (Sync.joining || Sync.inflight) return;
+    const c = Sync.client, canon = Sync.canon; let d = shared(), closing = false;
+    if (S.sync.crew && canon && N().id !== canon.data.night.id && !(N().started && (N().party || "") === (canon.data.night.party || ""))) {
+      const old = liveEndedHere(canon.data); if (!old || canon.data.night.ended) return liveDrop(); // left for another night, or it's already over
+      closing = true; d = { night: JSON.parse(JSON.stringify(old)), rules: canon.data.rules };
+    }
+    if (stable(d) === Sync.last && !Sync.force) return;
+    const id = uid() + uid(), base = c.rev; Sync.inflight = { id }; Sync.force = false; Sync.v++;
+    let r;
+    try {
+      const body = b64u(await seal({ v: Sync.v, from: S.deviceId, id, parent: canon?.id || null, night: d.night, rules: d.rules }));
+      r = await c.call("live_save", { p_base: base, p_body: body, p_playing: livePlaying(d.night) });
+    } catch (e) {
+      if (Sync.client !== c) return;
+      Sync.inflight = null; Sync.force = true;
+      if (e?.code === "23514") toast("Tonight is too big to share live right now. It's safe on this phone.", 5000);
+      return c.lost();
+    }
+    if (Sync.client !== c) return;
+    if (!r) return liveGone();
+    if (r.ok) {
+      c.nudge();
+      if (closing) { Sync.inflight = null; return liveDrop(); }
+      if (r.rev > c.rev) { c.rev = r.rev; onShared({ v: Sync.v, from: S.deviceId, id, parent: canon?.id || null, data: liveClean(d) }); } // agreed
+      if (Sync.inflight?.id === id) Sync.inflight = null;
+    } else { Sync.inflight = null; await c.take(r); }
+    syncQueue();
+  }
+  // the room is gone: closed because someone left the party, replaced by a newer game, or days old
+  function liveGone() {
+    const was = S.sync, canon = Sync.canon, mine = canon && N().id === canon.data.night?.id && livePlaying(N());
+    liveDrop();
+    if (mine && was?.party && partyBy(was.party)) { Live.keep = canon; Live.next = 0; return liveAuto(); }
+    if (mine) toast("The shared night closed online. This phone keeps its copy.", 4000);
+  }
+  // another phone ended the party's night
+  function liveEnd({ night, rules }) {
+    const cur = N(), file = (x) => { dropPics(x); const i = S.archive.findIndex((y) => y.id === x.id); if (i < 0) S.archive.push(x); else S.archive[i] = x; };
+    const pics = new Map(cur.players.map((p) => [p.id, { pic: p.pic, picSrc: p.picSrc, picCrop: p.picCrop }])); // the ended copy comes without photos
+    const crew = night.players.map((p) => crewPlayer({ ...p, ...pics.get(p.id) }, [], night.perPlayer)); night.pending = null;
+    if (cur.id !== night.id && livePlaying(cur) && !cur.sample) { cur.ended = Date.now(); cur.pending = null; file(cur); }
+    syncDisconnect(); syncReset(); S.sync = null; file(night); if (rules) S.houseRules = rules;
+    S.night = newNight(crew); S.night.perPlayer = night.perPlayer; if (night.party) S.night.party = night.party;
+    form = null; mainWheel._parked = false; save(); syncUI(); renderWhenFree(); setTimeout(liveLook, 1500);
+    toast("Another phone ended the night. It's saved in History."); openSheet("recap", night);
+  }
+  // opens a room for this phone's night; false when the party is already playing another one
+  async function liveOpen(party) {
+    const sb = await cloudLoad(Cloud.cfg), code = Array.from({ length: 7 }, () => CODE_ABC[randInt(CODE_ABC.length)]).join("") + "4";
+    const mk = await syncKeys(code), d = shared(), id = uid() + uid();
+    const r = await sb.rpc("live_open", { p_room: mk.topic.split("/").pop(), p_party: party || null, p_code: code, p_body: b64u(await seal({ v: 1, from: S.deviceId, id, parent: null, night: d.night, rules: d.rules }, mk.key)), p_playing: livePlaying(d.night) });
+    if (r.error) throw r.error;
+    if (S.sync) return true; // joined one meanwhile
+    const to = normCode(r.data?.code); if (!isLive(to)) throw new Error("code");
+    let base = { id, data: liveClean(d) };
+    if (!r.data.mine) {
+      const k = await syncKeys(to), got = await sb.rpc("live_get", { p_room: k.topic.split("/").pop(), p_rev: 0, p_xrev: 0 }); if (got.error || !got.data) throw got.error || new Error("gone");
+      const night = cleanNight((await unseal(unb64u(got.data.body), k.key)).night);
+      if (!night || night.id !== N().id) { Live.clash = N().id; Live.list = [...Live.list.filter((x) => x.party !== party), { party, code: to, at: Date.now() }]; openLive(party); return false; }
+      base = Live.keep?.data.night.id === night.id ? Live.keep : { id: "base", data: { night: null, rules: null } }; // the same night: put the two copies together
+    }
+    Live.keep = null; Sync.joining = false; syncReset(); S.sync = { code: to, ...(party ? { crew: true, party } : {}) };
+    setCanon(base.id, base.data); Sync.last = stable(base.data); Sync.applying = true; save(); Sync.applying = false;
+    try { await liveConnect(to); } catch { Sync.status = "reconnecting"; syncUI(); } // tried again by syncResume
+    return true;
+  }
+  async function liveJoin(code) {
+    syncReset(); Sync.last = stable(shared()); Sync.joining = true; // never push this phone's night over the shared one
+    try { await liveConnect(code); } catch (e) { Sync.joining = false; S.sync = null; Sync.status = "off"; save(); syncUI(); throw e; }
+    Sync.joining = false; Live.clash = ""; delete S.liveOff; save(); syncPush();
+  }
+  // a party's night goes live by itself once it has started
+  async function liveAuto() {
+    const n = N(), p = partyBy(n.party);
+    if (!p || !Cloud.user || !Cloud.sb || Cloud.state === "ask" || S.sync || Live.busy || Live.missing || !livePlaying(n) || n.sample || S.liveOff === n.id || Live.clash === n.id || Date.now() < Live.next || navigator.onLine === false) return;
+    Live.busy = true;
+    try { if (await liveOpen(p.id)) { if (sheetKind === "sync") renderSheet(); toast(`Tonight is live for ${p.name}`, 3000); } }
+    catch (e) {
+      if (/^(PGRST20\d|42P01|42883)$/.test(e?.code)) Live.missing = true; // 0003 hasn't been run
+      Live.next = Date.now() + (e?.code ? 60000 : 10000);
+    }
+    Live.busy = false;
+  }
+  function liveSoon() { clearTimeout(Live.timer); Live.timer = setTimeout(liveAuto, 400); }
+  // is one of this person's parties playing right now?
+  async function liveLook() {
+    if (!Cloud.user || !Cloud.sb || !Cloud.raw || Cloud.state === "ask" || Live.missing || document.hidden) return;
+    Live.at = Date.now(); let r; try { r = await Cloud.sb.from("live").select("party_id,code,playing,updated_at"); } catch { return; }
+    if (r.error) { if (/^(PGRST20\d|42P01)$/.test(r.error.code)) Live.missing = true; return; }
+    const list = r.data.filter((x) => x.playing && isLive(normCode(x.code)) && partyBy(x.party_id) && Date.now() - Date.parse(x.updated_at) < LIVE_AGE).map((x) => ({ party: x.party_id, code: x.code, at: Date.parse(x.updated_at) }));
+    const changed = list.map((x) => x.code).join() !== Live.list.map((x) => x.code).join(); Live.list = list;
+    if (Live.clash && !list.some((x) => x.party === N().party)) Live.clash = "";
+    if (changed) { if (sheetKind === "party" && PU.mode === "live" && !liveFor(PU.id)) closeSheet(); if (S.tab === "setup") renderWhenFree(); if (sheetKind === "sync") syncUI(); }
+    liveAuto();
+    const x = list.find((y) => lsGet("pd.liveSkip") !== y.code);
+    if (x && !S.sync && !Sync.joining && !livePlaying(N()) && !sheetKind && !document.activeElement?.matches("input, textarea, select")) openLive(x.party);
+  }
+  setInterval(() => { if (Date.now() - Live.at > 30000) liveLook(); }, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) liveLook(); });
+  const liveFor = (id) => Live.list.find((x) => x.party === id && x.code !== S.sync?.code);
+  const openLive = (id) => openParty("live", { id });
+  const liveBannerHTML = () => (S.sync ? "" : Live.list.filter((x) => partyBy(x.party)).map((x) => `<div class="note row" style="justify-content:space-between"><span>🔴 <b>${esc(partyBy(x.party).name)}</b> is playing now</span><button class="btn small primary" type="button" data-livejoin="${x.party}">Join in</button></div>`).join(""));
+  function livePartyHTML(p) {
+    if (!p || !liveFor(p.id)) return `<div class="muted">That game is over.</div>`;
+    const busy = livePlaying(N()) && !N().sample;
+    return `<div><b>${esc(p.name)}</b> has a game going right now. Join in and this phone shows the same lineup, wheel and shots, and you can record games too.</div>
+      ${busy ? `<div class="note">This phone is in the middle of its own night. Joining saves that one to History first.</div>` : ""}
+      <div class="row"><button class="btn primary" type="button" data-livejoin="${p.id}">Join tonight's game</button><button class="btn ghost" type="button" id="pmLiveNo">${busy ? "Keep this night separate" : "Not now"}</button></div>`;
+  }
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-livejoin], #pmLiveNo"); if (!b) return;
+    if (b.id === "pmLiveNo") { const x = liveFor(PU.id); if (x) lsSet("pd.liveSkip", x.code); return closeSheet(); }
+    const x = liveFor(b.dataset.livejoin); if (!x || S.sync) return closeSheet();
+    b.disabled = true; b.textContent = "Joining…";
+    try { await syncJoin(x.code); if (sheetKind === "party" || sheetKind === "sync") closeSheet(); }
+    catch (err) { b.disabled = false; b.textContent = "Try again"; toast(err?.message === "none" ? "That game just ended." : "Couldn't connect. Check the internet connection and try again.", 4000); if (err?.message === "none") { closeSheet(); liveLook(); } }
+  });
+
 
   // ---------- Online backup: past nights in a database, behind a sign-in ----------
   // Only on a host with /api/config (Vercel); on GitHub Pages and in the Claude preview all of this stays hidden.
@@ -6689,13 +6900,18 @@ html.has-dialog { overflow: hidden; }
       document.head.appendChild(sc);
     });
   }
-  async function cloudStart() {
-    if (embedded || location.protocol === "file:" || /(\.github\.io|claude\.ai|claudeusercontent\.com)$/.test(location.hostname)) return;
+  // where the database is, or null on a host without one; asked once
+  const cloudCfg = () => (Cloud.asking = Cloud.asking || (async () => {
+    if (embedded || location.protocol === "file:" || /(\.github\.io|claude\.ai|claudeusercontent\.com)$/.test(location.hostname)) return null;
     let cfg = null;
     try { const r = await fetch("api/config", { cache: "no-store" }); if (r.ok) { cfg = await r.json(); if (cfg.url) lsSet("pd.cloudCfg", JSON.stringify({ url: cfg.url, key: cfg.key })); } }
     catch { try { cfg = JSON.parse(lsGet("pd.cloudCfg")); } catch { /* never been online here */ } }
-    if (!cfg || !cfg.url) return;
-    Cloud.on = true; Cloud.cfg = cfg; cloudUI(); setTimeout(partyInvite, 0);
+    if (cfg && cfg.url) return (Cloud.cfg = cfg);
+    Cloud.asking = null; return null;
+  })());
+  async function cloudStart() {
+    const cfg = await cloudCfg(); if (!cfg || Cloud.on) return;
+    Cloud.on = true; cloudUI(); setTimeout(partyInvite, 0);
     const q = new URLSearchParams(location.search);
     if (q.has("error")) { // sign-in was cancelled or refused
       toast("Sign-in didn't finish. " + (q.get("error") === "access_denied" ? "Try again when you're ready." : String(q.get("error_description") || "").slice(0, 120)), 5000);
@@ -6712,7 +6928,7 @@ html.has-dialog { overflow: hidden; }
   }
   function cloudUser(ev, session) {
     const was = Cloud.user?.id; Cloud.user = session?.user || null;
-    if (!Cloud.user) { Cloud.state = "idle"; Cloud.bin = []; Cloud.binList = null; Cloud.known = new Set(); if (Cloud.raw) { setParties([]); Cloud.raw = null; renderWhenFree(); } return cloudUI(); }
+    if (!Cloud.user) { Cloud.state = "idle"; Cloud.bin = []; Cloud.binList = null; Cloud.known = new Set(); if (Cloud.raw) { setParties([]); Cloud.raw = null; Live.list = []; renderWhenFree(); } return cloudUI(); }
     Cloud.uid = Cloud.user.id;
     const mem = cloudMem();
     // someone else signed in on this phone: ask before its nights go into their account
@@ -6893,7 +7109,7 @@ html.has-dialog { overflow: hidden; }
     cloudUI();
     if (Cloud.user && Cloud.user.id !== uid0) return cloudSync();
     if (Cloud.again) { Cloud.again = false; clearTimeout(Cloud.timer2); Cloud.timer2 = setTimeout(() => { Cloud.timer2 = null; cloudSync(); }, 300); return; }
-    partyInvite();
+    partyInvite(); liveLook();
   }
   async function cloudSettled() { await cloudSync(); for (let i = 0; i < 100 && (Cloud.busy || Cloud.timer2); i++) await new Promise((r) => setTimeout(r, 100)); }
   async function cloudBin() {
@@ -6972,13 +7188,14 @@ html.has-dialog { overflow: hidden; }
     if (ps.length < 2) { if (!n.sample) return; while (ps.length < 2) ps.push(mkPlayer("Player " + (ps.length + 1), [], n.perPlayer)); }
     n.players = ps; n.rounds = []; n.turn = 0; n.sample = false;
   }
+  const rulesBase = (id) => { const p = partyBy(id); if (!p?.rules) return; const m = cloudMem(); (m.rules = m.rules || {})[id] = cloudSig(p.rules); lsSet(CLOUD_STORE, JSON.stringify(m)); }; // a change from here on is this phone's
   // each party has its own house rules: the ones in use are put aside, and the new party's come in
   function setNightParty(id) {
     const n = N(), from = partyOf(n), to = partyBy(id) ? id : ""; if (from === to) { if (!to) delete n.party; return; }
     const box = (S.partyRules = S.partyRules || {}), copy = (x) => JSON.parse(JSON.stringify(x));
     box[from] = houseRules(); S.houseRules = copy(partyBy(to)?.rules || box[to] || houseRules());
     if (to) n.party = to; else delete n.party;
-    if (to && partyBy(to).rules) { const m = cloudMem(); (m.rules = m.rules || {})[to] = cloudSig(partyBy(to).rules); lsSet(CLOUD_STORE, JSON.stringify(m)); } // a change from here on is this phone's
+    rulesBase(to);
     delete S.partyView; rulesEdit = false;
     if (to && !n.started && (n.sample || (!allGames().length && n.players.every((p) => /^(player \d+)?$/i.test(p.name.trim()))))) loadPartyCrew(to);
     save(); renderAll();
@@ -6995,7 +7212,7 @@ html.has-dialog { overflow: hidden; }
   function partyRowHTML() { // on the Lineup tab
     if (!Cloud.raw) return "";
     const n = N(), p = partyBy(n.party);
-    return `<div class="row party-row" style="flex-basis:100%">${Parties.length ? `<label class="field">Party tonight <select id="nightParty">${partyOptions(partyOf(n), `<option value="">No party</option>`)}</select></label>` : ""}
+    return `${liveBannerHTML()}<div class="row party-row" style="flex-basis:100%">${Parties.length ? `<label class="field">Party tonight <select id="nightParty" ${S.sync?.crew ? "disabled" : ""}>${partyOptions(partyOf(n), `<option value="">No party</option>`)}</select></label>` : ""}
       ${p && !n.started && partyLastNight(p.id) ? `<button class="btn" type="button" id="partyCrew">Bring in the last crew</button>` : ""}
       ${p ? `<button class="btn ghost" type="button" data-party="${p.id}">Members &amp; invite</button>` : `<button class="btn ghost" type="button" data-party="new">＋ New party</button>`}</div>`;
   }
@@ -7005,13 +7222,13 @@ html.has-dialog { overflow: hidden; }
   document.addEventListener("change", (e) => {
     if (e.target.id === "nightParty") {
       const id = e.target.value; setNightParty(id);
-      if (id) toast(`Tonight is saved to ${partyBy(id).name} when it ends`, 3400);
+      if (id) toast(`Tonight is for ${partyBy(id).name}. Its members can join in, and it's saved to the party when it ends.`, 3800);
     } else if (e.target.matches?.(".partyView")) { S.partyView = e.target.value; histGame = histWho = ""; save(); renderAll(); }
   });
   function partyListHTML() { // inside the online backup panel
     if (!Cloud.raw) return "";
     return `<div class="eyebrow">🎉 Parties</div>
-      <div class="muted" style="font-size:.9rem">${Parties.length ? "Members of a party share its nights, stats and house rules." : "Make a party to share nights and stats with friends. Only its members see its nights, and you can have as many parties as you have groups."}</div>
+      <div class="muted" style="font-size:.9rem">${Parties.length ? "Members of a party share its nights, stats and house rules, and can join its game live while it's on." : "Make a party to share nights and stats with friends. Only its members see its nights, and you can have as many parties as you have groups."}</div>
       ${Parties.length ? `<ul class="auto-bk">${Parties.map((p) => { const c = S.archive.filter((x) => x.party === p.id).length; return `<li><span><b>${esc(p.name)}</b><br><span class="muted">${p.members.length} member${p.members.length === 1 ? "" : "s"} · ${c} night${c === 1 ? "" : "s"}</span></span><button class="btn small" type="button" data-party="${p.id}">Open</button></li>`; }).join("")}</ul>` : ""}
       <div class="row"><button class="btn" type="button" data-party="new">＋ New party</button></div>`;
   }
@@ -7042,6 +7259,7 @@ html.has-dialog { overflow: hidden; }
         <div class="muted">${cur ? `This night is in <b>${esc(partyBy(cur).name)}</b>. Moving it takes it away from that party's other members.` : "Only you see this night. Putting it in a party shares it with everyone there."}</div>
         <div class="end-opts">${[...Parties.map((x) => [x.id, x.name]), ["", "No party (just me)"]].filter(([k]) => k !== cur).map(([k, l]) => `<button class="end-opt" type="button" data-movenight="${k}"><b>${esc(l)}</b></button>`).join("")}</div>`;
     }
+    if (PU.mode === "live") return livePartyHTML(p);
     if (!p) return err;
     if (PU.mode === "sort") {
       const free = partyNightsFree().slice().reverse(), m = new Map(); free.forEach((x) => x.players.forEach((q) => { if (q.name.trim()) m.set(nameKey(q.name), q.name.trim()); }));
@@ -7068,7 +7286,7 @@ html.has-dialog { overflow: hidden; }
       <div class="muted" style="font-size:.85rem">If you leave, the nights you already have stay with you, but you stop getting new ones.</div>`;
   }
   const sortLabel = () => (PU.pick.size ? `Add ${PU.pick.size} night${PU.pick.size === 1 ? "" : "s"}` : "Add nights");
-  const partyTitle = () => ({ new: ["Play as a group", "New party"], join: ["You're invited", "Join the party"], sort: ["Past nights", "Add to the party"], night: ["Past night", "Move to a party"] }[PU.mode] || ["Party", partyBy(PU.id)?.name || "Party"]);
+  const partyTitle = () => ({ new: ["Play as a group", "New party"], join: ["You're invited", "Join the party"], sort: ["Past nights", "Add to the party"], night: ["Past night", "Move to a party"], live: ["Playing now", "Join the game"] }[PU.mode] || ["Party", partyBy(PU.id)?.name || "Party"]);
   // one change to a party: send it, read the parties again, redraw
   async function partyCall(fn, args, oops = "That didn't work. Check the internet connection and try again.") {
     let r; try { r = await (await cloudLoad(Cloud.cfg)).rpc(fn, args); } catch { r = { error: {} }; }

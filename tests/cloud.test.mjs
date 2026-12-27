@@ -3,74 +3,17 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { serve, launch, open, saved, night, state, game, until } from "./helpers.mjs";
+import { SB, b64, PERSONAL, session, fakeDb, withDb } from "./fakedb.mjs";
 
-const SB = "http://localhost:9"; // nothing listens there: every request is answered by fakeDb()
 let web, browser;
 before(async () => { [web, browser] = await Promise.all([serve(), launch()]); });
 after(async () => { await browser?.close(); web?.close(); });
 
-const b64 = (x) => Buffer.from(JSON.stringify(x)).toString("base64url");
-const session = (id) => { const exp = Math.floor(Date.now() / 1000) + 36000; return { access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: id, exp, role: "authenticated" })}.c2ln`, token_type: "bearer", expires_in: 36000, expires_at: exp, refresh_token: "r-" + id, user: { id, email: `${id}@example.test`, aud: "authenticated", app_metadata: {}, user_metadata: {}, created_at: "2026-01-01" } }; };
-const PERSONAL = (uid) => "own-" + uid;
-function fakeDb() {
-  const db = { rows: new Map(), parties: new Map(), settings: new Map(), noSettings: false, down: false, refuse: null, writes: 0, log: [] }; let made = 0;
-  const key = (p, id) => p + "/" + id, now = () => new Date().toISOString(), has = (p, uid) => !!db.parties.get(p)?.members.some((m) => m.uid === uid);
-  db.night = (id, party = PERSONAL("ann")) => db.rows.get(key(party, id));
-  db.party = (name) => [...db.parties.values()].find((p) => p.name === name);
-  db.addParty = (name, uids, over = {}) => { const p = { id: "party-" + ++made, name, personal: false, invite: "CODE" + made + "AB", rules: null, members: uids.map((uid, i) => ({ uid, name: uid, names: [], owner: !i })), ...over }; db.parties.set(p.id, p); return p; };
-  db.put = (party, n) => db.rows.set(key(party, n.id), { party_id: party, id: n.id, rev: 1, data: n, deleted_at: null });
-  const rpc = (uid, fn, a) => { // returns [body, error code]
-    const need = (p) => { if (!has(p, uid)) throw { code: "42501", message: "not in this party" }; }, row = db.rows.get(key(a.p_party, a.p_id));
-    if (fn === "peek_party") { const p = [...db.parties.values()].find((x) => x.invite === a.p_code); return p ? { name: p.name, members: p.members.length, mine: has(p.id, uid) } : null; }
-    if (!uid) throw { code: "42501", message: "sign in first" };
-    if (fn === "my_parties") { if (!db.parties.has(PERSONAL(uid))) db.addParty("Just me", [uid], { id: PERSONAL(uid), personal: true, invite: null }); return [...db.parties.values()].filter((p) => has(p.id, uid)); }
-    if (fn === "save_settings") { const row = db.settings.get(uid); if ((row?.rev || 0) !== a.p_base) return null; db.settings.set(uid, { rev: a.p_base + 1, data: a.p_data }); return a.p_base + 1; }
-    if (fn === "create_party") { const p = db.addParty(a.p_name, [uid]); p.members[0].name = a.p_me; return p.id; }
-    if (fn === "join_party") { const p = [...db.parties.values()].find((x) => x.invite === a.p_code); if (!p) return null; if (!has(p.id, uid)) p.members.push({ uid, name: a.p_me, names: [], owner: false }); return p.id; }
-    if (fn === "move_night") {
-      need(a.p_from); need(a.p_to); const from = db.rows.get(key(a.p_from, a.p_id)), to = db.rows.get(key(a.p_to, a.p_id));
-      if (!from || from.deleted_at || from.rev !== a.p_base) return false;
-      from.rev++; from.deleted_at = now(); const data = { ...from.data }; if (db.parties.get(a.p_to).personal) delete data.party; else data.party = a.p_to;
-      if (!to || to.deleted_at) db.rows.set(key(a.p_to, a.p_id), { party_id: a.p_to, id: a.p_id, rev: (to?.rev || 0) + 1, data, deleted_at: null }); return true;
-    }
-    need(a.p_party); const p = db.parties.get(a.p_party);
-    if (fn === "set_party_rules") return void (p.rules = a.p_rules);
-    if (fn === "rename_party") return void (p.name = a.p_name);
-    if (fn === "leave_party") return void (p.members = p.members.filter((m) => m.uid !== (a.p_user || uid)));
-    if (fn === "set_my_names") { if (p.members.some((m) => m.uid !== uid && m.names.some((x) => a.p_names.some((y) => x.toLowerCase() === y.toLowerCase())))) throw { code: "23505", message: "taken" }; return void (p.members.find((m) => m.uid === uid).names = a.p_names); }
-    if (db.refuse === a.p_id) throw { code: "23514", message: "refused" };
-    if ((row?.rev || 0) !== a.p_base) return null;
-    db.writes++;
-    if (fn === "delete_night") { if (row.deleted_at) return null; Object.assign(row, { rev: row.rev + 1, deleted_at: now() }); }
-    else db.rows.set(key(a.p_party, a.p_id), { party_id: a.p_party, id: a.p_id, rev: a.p_base + 1, data: a.p_data, deleted_at: null });
-    return a.p_base + 1;
-  };
-  db.route = async (route) => {
-    const req = route.request(), url = new URL(req.url()), q = url.searchParams;
-    const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
-    const json = (body, status = 200) => route.fulfill({ status, headers: cors, contentType: "application/json", body: JSON.stringify(body ?? null) });
-    if (db.down) return route.abort();
-    if (req.method() === "OPTIONS") return route.fulfill({ status: 200, headers: cors });
-    if (url.pathname === "/auth/v1/authorize") return route.fulfill({ status: 302, headers: { location: q.get("redirect_to") + "?code=good" } });
-    if (url.pathname === "/auth/v1/token") return req.postDataJSON().auth_code === "good" && req.postDataJSON().code_verifier ? json(session("ann")) : json({ error: "bad" }, 400);
-    if (url.pathname.startsWith("/auth/")) return json({});
-    let uid = null; try { uid = JSON.parse(Buffer.from(req.headers().authorization.split(".")[1], "base64url")).sub; } catch { /* signed out */ }
-    if (url.pathname.includes("/rpc/")) { const fn = url.pathname.split("/").pop(); db.log.push(fn); try { return json(rpc(uid, fn, req.postDataJSON() || {})); } catch (e) { if (!e.code) throw e; return json(e, 400); } }
-    if (url.pathname.endsWith("/settings")) return db.noSettings ? json({ code: "PGRST205", message: "no such table" }, 404) : json(db.settings.has(uid) ? [db.settings.get(uid)] : []);
-    let rows = [...db.rows.values()].filter((r) => has(r.party_id, uid));
-    if (q.get("deleted_at") === "is.null") rows = rows.filter((r) => !r.deleted_at);
-    if (q.get("deleted_at") === "not.is.null") rows = rows.filter((r) => r.deleted_at);
-    if (q.get("id")) { const ids = q.get("id").replace(/^in\.\(|\)$/g, "").split(",").map((x) => x.replace(/"/g, "")); rows = rows.filter((r) => ids.includes(r.id)); }
-    rows.sort((a, b) => (key(a.party_id, a.id) < key(b.party_id, b.id) ? -1 : 1));
-    return json(rows.slice(+q.get("offset") || 0, (+q.get("offset") || 0) + (+q.get("limit") || 1000)).map((r) => Object.fromEntries(q.get("select").split(",").map((c) => [c, r[c]]))));
-  };
-  return db;
-}
 const past = (id, rounds = 1, over = {}) => night({ id, started: 1.7e12 + rounds, created: 1.7e12, ended: 1.7e12 + 9e6, rounds: Array.from({ length: rounds }, (_, i) => game(`${id}r${i}`, `ag${i}`, "Halo 3 Ann", "a", [{ pid: "b", amt: 1 }])), ...over });
 // a phone with these past nights; uid = already signed in as that person, null = signed out
 const phone = (db, archive = [], uid = "ann", over = {}, local = {}) => open(browser, web.url, state(night({ id: "tonight" + Math.random().toString(36).slice(2, 8), started: null, sample: true }), { tab: "history", archive, ...over }), {
   local: { ...(uid ? { "pd.auth": JSON.stringify(session(uid)) } : {}), ...local },
-  setup: async (c) => { await c.route("**/api/config", (r) => r.fulfill({ json: { url: SB, key: "sb_publishable_x" } })); await c.route(SB + "/**", db.route); },
+  setup: withDb(db),
 });
 const ids = async (p) => (await saved(p)).archive.map((x) => x.id).sort().join();
 const synced = (p) => until(async () => /saved online/.test(await p.innerText("#cloudBox")), "the backup to finish");
@@ -208,7 +151,7 @@ test("moving a night out of a party takes it off the others' phones only", async
   await settle(a, async () => (await ids(a)) === "f1", "still on hers"); assert.equal(await ids(a2), "f1"); for (const p of [a, a2, b]) await p.context().close();
 });
 test("live sync only passes on tonight's party's nights", async () => {
-  const db = fakeDb(), f = db.addParty("Friday crew", ["ann"]), g = db.addParty("Family", ["ann"]); db.put(f.id, past("f1", 1, { party: f.id })); db.put(g.id, past("g1", 1, { party: g.id }));
+  const db = fakeDb(), f = db.addParty("Friday crew", ["ann"]), g = db.addParty("Family", ["ann"]); db.put(f.id, past("f1", 1, { party: f.id })); db.put(g.id, past("g1", 1, { party: g.id })); db.noLive = true; // so it goes through a relay
   const p = await phone(db, [past("own")], "ann", { night: night({ id: "live", party: f.id }) }, { "pd.syncRelay": "ws://x", "pd.mqttSrc": "/none.js" }); await until(async () => (await ids(p)) === "f1,g1,own", "all nights"); await synced(p);
   // a stand-in relay that keeps what's sent; the code's key opens it
   await p.evaluate(() => { window.sent = []; const on = {}; window.mqtt = { connect: () => { const c = { connected: true, on: (k, f) => { on[k] = f; if (k === "connect") setTimeout(f, 0); return c; }, subscribe() {}, publish: (t, m) => window.sent.push([t, Array.from(typeof m === "string" ? [] : m)]), end() {} }; return c; } }; });
@@ -263,6 +206,75 @@ test("odd or hostile settings from the database are dropped", async () => {
 test("sharing the app gives out the hosted address", async () => {
   const p = await phone(fakeDb()); await synced(p); await p.click("#shareAppBtn");
   assert.equal((await p.innerText(".share-url")).toLowerCase(), "pour-decisions-sepia.vercel.app/"); await p.context().close();
+});
+
+// ---------- Live nights through the database ----------
+const playing = (party, over = {}) => night({ id: "live1", ...(party ? { party } : {}), ...over });
+const livePhone = (db, uid, n, over = {}, local = {}) => phone(db, [], uid, { ...(n ? { night: n, tab: "spin" } : {}), ...over }, local);
+const code = async (p) => (await saved(p)).sync?.code;
+const rename = async (p, id, name) => { await p.click("#tab-setup"); await p.fill(`#pname-${id}`, name); await p.press(`#pname-${id}`, "Tab"); };
+const names = async (p) => (await saved(p)).night.players.map((x) => x.name).join();
+const joinLive = async (p) => { await p.waitForSelector("#pmLiveNo"); await p.click("#sheet [data-livejoin]"); await until(async () => (await saved(p)).night.id === "live1", "the shared night"); };
+test("a party's night goes live by itself, members are offered it, and changes go both ways", async () => {
+  const db = fakeDb(), f = db.addParty("Friday crew", ["ann", "bo"]), a = await livePhone(db, "ann", playing(f.id)); await until(() => db.live.size === 1, "a room");
+  const row = [...db.live.values()][0]; assert.equal(row.party_id, f.id); assert.ok(!Buffer.from(row.body, "base64url").toString("latin1").includes("Halo"), "it's encrypted");
+  const b = await livePhone(db, "bo", null, { houseRules: [{ id: "own", text: "Bo's own rule", amt: 1 }] }); assert.match(await (await b.waitForSelector("#sheetBody")).innerText(), /Friday crew/); await joinLive(b);
+  await until(async () => /2 phones/.test(await a.textContent("#syncBtn")), "both phones counted");
+  await rename(b, "a", "Annie"); await until(async () => (await names(a)).includes("Annie"), "Bo's change on Ann's phone", 3000);
+  await rename(a, "c", "Cyrus"); await until(async () => (await names(b)).includes("Cyrus"), "Ann's change on Bo's phone", 3000);
+  assert.equal((await saved(b)).partyRules[""][0].text, "Bo's own rule", "Bo's own house rules are put aside"); assert.deepEqual([a.errors, b.errors], [[], []]);
+  await a.context().close(); await b.context().close();
+});
+test("changes made while offline are combined, also after a restart", async () => {
+  const db = fakeDb(), f = db.addParty("Friday crew", ["ann", "bo"]), a = await livePhone(db, "ann", playing(f.id)); await until(() => db.live.size, "a room");
+  const b = await livePhone(db, "bo"); await joinLive(b); await until(async () => !(await b.isVisible("#sheet")), "the sheet to close");
+  db.down = true; await rename(a, "a", "Annie"); await rename(b, "b", "Bob"); await a.waitForTimeout(700); assert.ok(!(await names(b)).includes("Annie"));
+  await a.reload(); await a.waitForTimeout(500); db.down = false; await a.evaluate(() => dispatchEvent(new Event("online")));
+  for (const p of [a, b]) await until(async () => (await names(p)) === "Annie,Bob,Cy", "both changes", 30000);
+  await a.context().close(); await b.context().close();
+});
+test("saving at the same moment loses nothing, even without realtime", async () => {
+  const db = fakeDb(); db.noRealtime = true; const f = db.addParty("Friday crew", ["ann", "bo"]), a = await livePhone(db, "ann", playing(f.id)); await until(() => db.live.size, "a room");
+  const b = await livePhone(db, "bo"); await joinLive(b); await Promise.all([rename(a, "a", "Annie"), rename(b, "b", "Bob")]);
+  for (const p of [a, b]) await until(async () => (await names(p)) === "Annie,Bob,Cy", "both changes", 15000);
+  await a.context().close(); await b.context().close();
+});
+test("ending the party's night files it on every phone and lets go of the room", async () => {
+  const db = fakeDb(), f = db.addParty("Friday crew", ["ann", "bo"], { rules: [{ id: "p", text: "Party rule", amt: 1 }] }), a = await livePhone(db, "ann", playing(f.id, { rounds: [game("r1", "ag0", "Halo 3 Ann", "a", [{ pid: "b", amt: 1 }])] })); await until(() => db.live.size, "a room");
+  const b = await livePhone(db, "bo"); await joinLive(b); await until(async () => !(await b.isVisible("#sheet")), "the sheet to close");
+  await a.click("#endBtn"); await a.click('[data-end="new"]');
+  await until(async () => (await saved(b)).archive.some((x) => x.id === "live1"), "the night in Bo's History"); await until(async () => !(await code(a)) && !(await code(b)), "both let go");
+  const s = await saved(b), t = await saved(a); assert.ok(!s.night.started); assert.notEqual(s.night.id, "live1"); assert.notEqual(s.night.id, t.night.id); assert.equal(s.night.party, f.id); assert.equal(s.houseRules[0].text, "Party rule"); assert.equal(s.archive[0].rounds.length, 1); assert.ok(s.archive[0].ended);
+  await until(() => db.night("live1", f.id), "the night in the database"); assert.equal([...db.live.values()][0].playing, false); assert.equal([...db.rows.values()].filter((r) => r.id === "live1" && !r.deleted_at).length, 1); assert.deepEqual([a.errors, b.errors], [[], []]);
+  await b.waitForTimeout(500); assert.equal(await b.locator("#pmLiveNo").count(), 0); await a.context().close(); await b.context().close();
+});
+test("a phone that ended the night offline still hands over its last rounds", async () => {
+  const db = fakeDb(), f = db.addParty("Friday crew", ["ann", "bo"]), a = await livePhone(db, "ann", playing(f.id)); await until(() => db.live.size, "a room"); const b = await livePhone(db, "bo"); await joinLive(b); await until(async () => !(await b.isVisible("#sheet")), "the sheet to close");
+  db.down = true; await rename(b, "b", "Bob"); await rename(a, "a", "Annie"); await a.click("#endBtn"); await a.click('[data-end="keep"]'); await a.waitForTimeout(500); db.down = false; for (const p of [b, a]) await p.evaluate(() => dispatchEvent(new Event("online")));
+  for (const p of [a, b]) { await until(async () => { const x = (await saved(p)).archive.find((y) => y.id === "live1"); return x && x.players.map((q) => q.name).join() === "Annie,Bob,Cy"; }, "both changes in History", 30000); await until(async () => !(await code(p)), "let go", 30000); }
+  await a.context().close(); await b.context().close();
+});
+test("friends without an account join a live night with the code", async () => {
+  const db = fakeDb(), f = db.addParty("Friday crew", ["ann"]), a = await livePhone(db, "ann", playing(f.id), {}, {}); await until(() => code(a), "a code"); const c = await code(a); assert.equal(c.length, 8);
+  const g = await livePhone(db, null, night({ id: "own", started: Date.now() - 1e6 })); await g.goto(web.url + "#join=" + c); await g.waitForSelector("#syncJoinBtn"); if (!(await g.inputValue("#syncCode"))) await g.fill("#syncCode", c); await g.click("#syncJoinBtn");
+  await until(async () => (await saved(g)).night.id === "live1", "the shared night"); assert.ok((await saved(g)).archive.some((x) => x.id === "own"), "the guest's own night is kept"); assert.ok(!(await saved(g)).sync.party);
+  await g.keyboard.press("Escape"); await until(async () => !(await g.isVisible("#sheet")), "the sheet to close"); await rename(g, "b", "Guest Bo"); await until(async () => (await names(a)).includes("Guest Bo"), "the guest's change"); assert.equal((await saved(a)).archive.length, 0, "a guest's past nights stay out of the party");
+  await g.evaluate(() => document.querySelector("#syncBtn").click()); await g.waitForSelector(".sync-code"); assert.deepEqual(g.errors, []); await g.context().close(); await a.context().close();
+});
+test("two games in one party: this phone's night is kept until its owner decides", async () => {
+  const db = fakeDb(), f = db.addParty("Friday crew", ["ann", "bo"]), a = await livePhone(db, "ann", playing(f.id)); await until(() => db.live.size, "a room");
+  const b = await livePhone(db, "bo", night({ id: "other", party: f.id })); await b.waitForSelector("#pmLiveNo"); assert.match(await b.innerText("#sheetBody"), /middle of its own night/); assert.equal((await saved(b)).night.id, "other"); await b.click("#pmLiveNo"); await b.waitForTimeout(800); assert.equal(await code(b), undefined);
+  await b.click("#syncBtn"); await b.click("#sheet [data-livejoin]"); await until(async () => (await saved(b)).night.id === "live1", "the shared night"); assert.ok((await saved(b)).archive.some((x) => x.id === "other")); await a.context().close(); await b.context().close();
+});
+test("stopping sync sticks, coming back combines both copies, and a closed room opens again", async () => {
+  const db = fakeDb(), f = db.addParty("Friday crew", ["ann", "bo"]), a = await livePhone(db, "ann", playing(f.id)); await until(() => db.live.size, "a room"); const b = await livePhone(db, "bo"); await joinLive(b); await until(async () => !(await b.isVisible("#sheet")), "the sheet to close");
+  await b.click("#syncBtn"); await b.click("#syncLeaveBtn"); await b.keyboard.press("Escape"); await until(async () => !(await b.isVisible("#sheet")), "the sheet to close"); await rename(b, "b", "Bob"); await rename(a, "a", "Annie"); await b.waitForTimeout(1200); assert.ok(!(await code(b))); assert.ok(!(await names(a)).includes("Bob"));
+  await b.click("#syncBtn"); await b.click("#sheet [data-livejoin]"); await until(async () => (await names(b)).includes("Bob") && (await saved(b)).sync, "back on"); await until(async () => (await names(a)) === (await names(b)), "the same night");
+  db.live.clear(); await rename(a, "c", "Cyrus"); await until(() => db.live.size === 1, "a new room"); for (const p of [a, b]) await until(async () => (await names(p)).includes("Cyrus") && (await code(p)) === [...db.live.values()][0].code, "both in the new room", 40000);
+  await a.context().close(); await b.context().close();
+});
+test("before the live table exists, everything else still works", async () => {
+  const db = fakeDb(); db.noLive = true; const f = db.addParty("Friday crew", ["ann"]), a = await livePhone(db, "ann", playing(f.id)); await a.waitForTimeout(1500); assert.ok(!(await code(a))); const tries = db.log.filter((x) => x === "live_open").length; await rename(a, "a", "Annie"); await a.waitForTimeout(800); assert.equal(db.log.filter((x) => x === "live_open").length, tries); assert.ok(tries <= 1); assert.deepEqual(a.errors, []); await a.context().close();
 });
 test("the server only hands out a public key", async () => {
   const { GET } = await import("../api/config.mjs"), jwt = (role) => `x.${b64({ role })}.y`, get = async (k) => { process.env.SUPABASE_URL = SB + "/"; process.env.SUPABASE_PUBLISHABLE_KEY = k; return (await GET()).json(); };

@@ -123,6 +123,7 @@ Your settings are saved to your account too: game settings, house rules for nigh
 
 A party is a group you play with. Signed-in members share its past nights, stats, trophies and house rules, and nobody else sees them. You can be in several.
 
+- **Play live:** when a night that's set to a party starts, it goes live by itself. Members who open the app are offered **Join tonight's game**, with no code to type. Changes go through the site's database, so phones don't have to be on at the same time, and changes made offline are combined later. Friends without an account can join with the code under **📡 Sync**. When someone ends the night, it's saved in everyone's History.
 - **Make one** under **History → ☁️ Online backup → ＋ New party** or on the Lineup tab, then **Send an invite**. Anyone with the link can join after signing in.
 - **Add past nights:** tick who's in the party and the app picks the nights they played. Check the list before adding. A night two members both have is only counted once.
 - **Tonight:** choose **Party tonight** on the Lineup tab. The party's house rules come in, and its last crew too if the lineup is empty. The night is saved to that party when it ends. Friends without an account can still join a night with a live sync code.
@@ -153,4 +154,4 @@ cd tests && npm install && npm run setup && npm test
 
 `sh supabase/tests/run.sh` checks the database rules on a local Postgres.
 
-They cover online backup, recording and scoring, sitting out, links and backups, every tab on phone and desktop, offline use, and live sync between two phones through a relay that runs on your computer. `npm run fuzz` has three synced phones do random things at once and checks they end up the same. Set `PD_CHROME` to use a Chromium you already have.
+They cover online backup, recording and scoring, sitting out, links and backups, every tab on phone and desktop, offline use, and live sync between two phones through a relay that runs on your computer. `npm run fuzz` has three synced phones do random things at once and checks they end up the same. `npm run fuzz -- 25 db` does that through the database on a bad connection. Set `PD_CHROME` to use a Chromium you already have.
