@@ -7350,8 +7350,8 @@ html.has-dialog { overflow: hidden; }
     }
     const people = partyPeople(p.id), taken = new Map(); p.members.forEach((m) => { if (m !== p.me) m.names.forEach((nm) => taken.set(nameKey(nm), m.name)); });
     const free = partyNightsFree().length, my = p.me?.names || [];
-    return `<div class="row"><button class="btn primary" type="button" id="pmShare">Send an invite</button></div>
-      <div class="muted" style="font-size:.85rem">Anyone with the invite link can join and see this party's nights.</div>
+    return `<div class="row"><button class="btn primary" type="button" id="pmShare">Send an invite</button>${p.me?.owner ? `<button class="btn ghost" type="button" id="pmNewLink">New invite link</button>` : ""}</div>
+      <div class="muted" style="font-size:.85rem">Anyone with the invite link can join and see this party's nights.${p.me?.owner ? " A new link cancels the old one, and everyone already in the party stays." : ""}</div>
       <div class="eyebrow">Members</div>
       <ul class="auto-bk">${p.members.map((m) => `<li><span><b>${esc(m.name)}</b>${m === p.me ? " (you)" : ""}${m.owner ? ` <span class="tag">owner</span>` : ""}<br><span class="muted">${m.names.length ? "Plays as " + esc(m.names.join(", ")) : "Hasn't picked their player yet"}</span></span>${p.me?.owner && m !== p.me ? `<button class="btn small ghost danger" type="button" data-kick="${m.uid}">Remove</button>` : ""}</li>`).join("")}</ul>
       <div class="eyebrow">Which player are you?</div>
@@ -7367,7 +7367,7 @@ html.has-dialog { overflow: hidden; }
   // one change to a party: send it, read the parties again, redraw
   async function partyCall(fn, args, oops = "That didn't work. Check the internet connection and try again.") {
     let r; try { r = await (await cloudLoad(Cloud.cfg)).rpc(fn, args); } catch { r = { error: {} }; }
-    if (r.error) { toast(r.error.code === "23505" ? "Someone else in the party is that player" : r.error.code === "P0001" ? "Not possible: " + String(r.error.message).slice(0, 80) : oops, 4000); return null; }
+    if (r.error) { toast(r.error.code === "23505" ? "Someone else in the party is that player" : r.error.code === "PGRST202" ? "The site's database needs its latest update before this works" : r.error.code === "P0001" ? "Not possible: " + String(r.error.message).slice(0, 80) : oops, 4000); return null; }
     const list = await Cloud.sb.rpc("my_parties"); if (!list.error) { setParties(list.data); const m = cloudMem(); m.parties = Cloud.raw; lsSet(CLOUD_STORE, JSON.stringify(m)); cloudUI(); }
     return { data: r.data };
   }
@@ -7414,6 +7414,10 @@ html.has-dialog { overflow: hidden; }
       if (navigator.share) { try { await navigator.share({ title: `Join ${p.name}`, text: `Join ${p.name} on Pour Decisions`, url }); return; } catch (x) { if (x?.name === "AbortError") return; } }
       try { await navigator.clipboard.writeText(url); toast("Invite link copied"); } catch { toast(url, 9000); }
       return;
+    }
+    if (b.id === "pmNewLink") {
+      if (!armed(b, "Cancel the old link?")) return; b.disabled = true;
+      if (await partyCall("new_invite", { p_party: p.id })) toast("New invite link made. The old one no longer works.", 4000); return redo();
     }
     if (b.dataset.claim != null) {
       const k = nameKey(b.dataset.claim), had = p.me.names, names = had.some((x) => nameKey(x) === k) ? had.filter((x) => nameKey(x) !== k) : [...had, b.dataset.claim];

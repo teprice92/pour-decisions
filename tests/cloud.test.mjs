@@ -117,6 +117,18 @@ test("an invite opened while signed out still works after signing in, and can be
   await p.goto(web.url + "#party=" + pt.invite); await p.reload(); await p.waitForSelector("#sheet .cloud-in"); await p.click("#sheet .cloud-in"); await p.waitForSelector("#pmJoin");
   await p.click("#pmNo"); await p.reload(); await synced(p); await p.waitForTimeout(400); assert.equal(await p.isVisible("#sheet"), false); assert.equal(pt.members.length, 1); await p.context().close();
 });
+test("the owner can make a new invite link, which cancels the old one and keeps the members", async () => {
+  const db = fakeDb(), pt = db.addParty("Friday crew", ["ann", "bo"]), old = pt.invite, a = await phone(db), b = await phone(db, [], "bo");
+  await synced(a); await synced(b); await b.click(`#cloudBox [data-party="${pt.id}"]`); await b.waitForSelector("#pmShare"); assert.equal(await b.locator("#pmNewLink").count(), 0, "only the owner");
+  await a.click(`#cloudBox [data-party="${pt.id}"]`); await a.click("#pmNewLink"); await a.waitForTimeout(200); assert.equal(pt.invite, old, "one tap only asks");
+  await a.click("#pmNewLink"); await until(() => pt.invite !== old, "a new link"); assert.equal(pt.members.length, 2);
+  await a.waitForFunction(() => document.querySelector("#pmNewLink")?.textContent === "New invite link");
+  await a.evaluate(() => { navigator.share = async (x) => { window.shared = x.url; }; }); await a.click("#pmShare"); assert.match(await a.evaluate(() => window.shared), new RegExp("#party=" + pt.invite + "$"), "sending uses the new one");
+  assert.equal(await a.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0); if (process.env.PD_SHOTS) await a.screenshot({ path: process.env.PD_SHOTS + "/inv.png" });
+  const c = await phone(db, [], "cy"); await synced(c); await c.evaluate((k) => localStorage.setItem("pd.partyJoin", k), old); await c.reload(); await until(async () => /doesn't work anymore/.test(await c.innerText("body")), "the old link to be refused"); assert.equal(pt.members.length, 2);
+  db.noInvite = true; const now = pt.invite; await a.click("#pmNewLink"); await a.click("#pmNewLink"); await until(async () => /latest update/.test(await a.innerText("body")), "a plain message without 0005"); assert.equal(pt.invite, now);
+  for (const p of [a, b, c]) { assert.deepEqual(p.errors, []); await p.context().close(); }
+});
 test("stats and trophies stay inside each party", async () => {
   const db = fakeDb(), f = db.addParty("Friday crew", ["ann"]), g = db.addParty("Family", ["ann"]);
   db.put(f.id, past("f1", 2, { players: crew("Ann", "Bo"), party: f.id })); db.put(g.id, past("g1", 1, { players: crew("Ann", "Mum"), party: g.id }));

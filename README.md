@@ -126,7 +126,7 @@ Your settings are saved to your account too: game settings, house rules for nigh
 A party is a group you play with. Signed-in members share its past nights, stats, trophies and house rules, and nobody else sees them. You can be in several.
 
 - **Play live:** when a night that's set to a party starts, it goes live by itself. Members who open the app are offered **Join tonight's game**, with no code to type. Changes go through the site's database, so phones don't have to be on at the same time, and changes made offline are combined later. Friends without an account can join with the code under **📡 Sync**. When someone ends the night, it's saved in everyone's History.
-- **Make one** under **History → ☁️ Online backup → ＋ New party** or on the Lineup tab, then **Send an invite**. Anyone with the link can join after signing in.
+- **Make one** under **History → ☁️ Online backup → ＋ New party** or on the Lineup tab, then **Send an invite**. Anyone with the link can join after signing in. The party's owner can tap **New invite link** to cancel the old one; members stay.
 - **Add past nights:** tick who's in the party and the app picks the nights they played. Check the list before adding. A night two members both have is only counted once.
 - **Tonight:** choose **Party tonight** on the Lineup tab. The party's house rules come in, and its last crew too if the lineup is empty. The night is saved to that party when it ends. Friends without an account can still join a night with a live sync code.
 - **Which player are you?** Tick every name you've played under, and those stats are added together.

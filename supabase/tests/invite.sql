@@ -1,0 +1,20 @@
+-- runs after voices.sql: a new invite link
+set role authenticated; set test.uid = '00000000-0000-0000-0000-00000000000a';
+insert into t select 'ip', public.create_party('Invite crew', 'Ann');
+insert into t select 'icode', pg_temp.party('Invite crew') ->> 'invite';
+insert into t select 'iown', (select x ->> 'id' from jsonb_array_elements(public.my_parties()) x where (x ->> 'personal')::boolean);
+set test.uid = '00000000-0000-0000-0000-00000000000b';
+select pg_temp.fails(format('select public.new_invite(%L)', pg_temp.g('ip')), '42501', 'a stranger changing the link');
+select public.join_party((select v from t where k = 'icode'), 'Bo');
+select pg_temp.fails(format('select public.new_invite(%L)', pg_temp.g('ip')), '42501', 'a member changing the link');
+set test.uid = '00000000-0000-0000-0000-00000000000a';
+select pg_temp.fails(format('select public.new_invite(%L)', pg_temp.g('iown')), 'P0001', 'a link for the personal party');
+select public.new_invite(pg_temp.g('ip'));
+insert into t select 'icode2', pg_temp.party('Invite crew') ->> 'invite';
+select pg_temp.ok((select v from t where k = 'icode') <> (select v from t where k = 'icode2'), 'the link changed');
+select pg_temp.ok(jsonb_array_length(pg_temp.party('Invite crew') -> 'members') = 2, 'members stay');
+select pg_temp.ok(public.peek_party((select v from t where k = 'icode')) is null, 'the old link shows nothing');
+select pg_temp.ok(public.peek_party((select v from t where k = 'icode2')) ->> 'name' = 'Invite crew', 'the new link works');
+set role anon; set test.uid = '';
+select pg_temp.fails(format('select public.new_invite(%L)', pg_temp.g('ip')), '42501', 'someone signed out changing the link');
+reset role;

@@ -35,6 +35,7 @@ export function fakeDb() {
     }
     need(a.p_party); const p = db.parties.get(a.p_party);
     if (fn === "set_party_rules") return void (p.rules = a.p_rules);
+    if (fn === "new_invite") { if (db.noInvite) throw { code: "PGRST202", message: "no such function" }; if (!p.members.find((m) => m.uid === uid).owner) throw { code: "42501", message: "owner only" }; return void (p.invite = "NEW" + ++made + "CODE"); }
     if (fn === "rename_party") return void (p.name = a.p_name);
     if (fn === "leave_party") return void (p.members = p.members.filter((m) => m.uid !== (a.p_user || uid)));
     if (fn === "set_my_names") { if (p.members.some((m) => m.uid !== uid && m.names.some((x) => a.p_names.some((y) => x.toLowerCase() === y.toLowerCase())))) throw { code: "23505", message: "taken" }; return void (p.members.find((m) => m.uid === uid).names = a.p_names); }
