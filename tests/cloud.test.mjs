@@ -276,6 +276,62 @@ test("stopping sync sticks, coming back combines both copies, and a closed room 
 test("before the live table exists, everything else still works", async () => {
   const db = fakeDb(); db.noLive = true; const f = db.addParty("Friday crew", ["ann"]), a = await livePhone(db, "ann", playing(f.id)); await a.waitForTimeout(1500); assert.ok(!(await code(a))); const tries = db.log.filter((x) => x === "live_open").length; await rename(a, "a", "Annie"); await a.waitForTimeout(800); assert.equal(db.log.filter((x) => x === "live_open").length, tries); assert.ok(tries <= 1); assert.deepEqual(a.errors, []); await a.context().close();
 });
+
+// ---------- Shared voices: the real /api/voice, with Supabase and ElevenLabs played by this ----------
+const OWNER = "00000000-0000-0000-0000-00000000000a", BO = "00000000-0000-0000-0000-00000000000b", KEY = "xi-secret-key", SECRET = "sb_secret_x", VOICE = "SOYHLrjzK2X1ezoPC6cr";
+async function voiceServer() {
+  Object.assign(process.env, { SUPABASE_URL: SB, SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x", SUPABASE_SECRET_KEY: SECRET, ELEVENLABS_API_KEY: KEY, VOICE_OWNER_EMAIL: "Ann@Example.test" });
+  const v = { spoken: [], files: new Map(), bucket: false, down: false, state: { shared: [], per_person: 100000, total: 100000, used: {} }, people: { [OWNER]: { email: "ann@example.test", provider: "google" }, [BO]: { email: "bo@example.test", provider: "google" } } }, real = globalThis.fetch;
+  globalThis.fetch = async (url, o = {}) => {
+    const u = new URL(url), h = new Headers(o.headers), J = (b, s = 200) => Response.json(b, { status: s });
+    if (u.hostname === "api.elevenlabs.io") {
+      assert.equal(h.get("xi-api-key"), KEY); if (v.down) return J({}, 500);
+      if (u.pathname.endsWith("/voices")) return J({ voices: [{ voice_id: "d3qrd1ge6zWDvUxIeXiH", name: "Final Boss", category: "generated" }, { voice_id: VOICE, name: "Harry", category: "premade" }] });
+      v.spoken.push(JSON.parse(o.body).text); return new Response("mp3");
+    }
+    if (!String(url).startsWith(SB)) return real(url, o);
+    if (u.pathname === "/auth/v1/user") { let id; try { id = JSON.parse(Buffer.from(h.get("authorization").split(".")[1], "base64url")).sub; } catch { /* */ } const p = v.people[id]; return p ? J({ id, email: p.email, identities: [{ provider: p.provider, identity_data: { email: p.email } }] }) : J({}, 401); }
+    assert.equal(h.get("apikey"), SECRET); assert.equal(h.get("authorization"), null);
+    if (u.pathname.startsWith("/storage/v1/bucket")) { assert.equal(JSON.parse(o.body).public, false); v.bucket = true; return J({}); }
+    if (u.pathname.startsWith("/storage/")) { if (o.method === "POST") { if (!v.bucket) return J({ error: "Bucket not found" }, 404); v.files.set(u.pathname, o.body); return J({}); } return v.files.has(u.pathname) ? new Response("mp3") : J({}, 400); }
+    const a = JSON.parse(o.body), s = v.state, friend = a.p_user === BO && s.shared.length > 0, fn = u.pathname.split("/").pop();
+    if (fn === "voice_state") return J({ allowed: a.p_owner || friend, used: s.used[a.p_user] || 0, limit: a.p_owner ? null : s.per_person, ...(a.p_owner ? { per_person: s.per_person, total: s.total, friends_used: s.used[BO] || 0, parties: s.shared } : {}) });
+    if (fn === "voice_spend") { const n = (s.used[a.p_user] || 0) + a.p_chars; if (!a.p_owner && n > s.per_person) return J({ ok: false, why: "person" }); s.used[a.p_user] = n; return J({ ok: true, used: n }); }
+    if (fn === "voice_share") { if (a.p_party) s.shared = a.p_on ? [a.p_party] : []; if (a.p_person != null) s.per_person = a.p_person; return new Response(null, { status: 204 }); }
+  };
+  v.api = await import("../api/voice.mjs"); v.stop = () => { globalThis.fetch = real; };
+  v.call = (method, uid, body) => v.api[method](new Request("http://x/api/voice", { method, headers: uid ? { authorization: "Bearer " + session(uid).access_token } : {}, ...(body ? { body: JSON.stringify(body) } : {}) }));
+  v.route = async (route) => { const q = route.request(), r = await v.api[q.method()](new Request("http://x/api/voice", { method: q.method(), headers: { authorization: q.headers().authorization || "" }, ...(q.postData() ? { body: q.postData() } : {}) })); await route.fulfill({ status: r.status, headers: Object.fromEntries(r.headers), body: Buffer.from(await r.arrayBuffer()) }); };
+  return v;
+}
+test("shared voices: only the owner and the parties they picked, within limits, and never the key", async () => {
+  const v = await voiceServer(), line = { text: "Bo, drink.", voice: VOICE, model: "eleven_v4" }, st = async (...a) => (await v.call(...a)).status;
+  try {
+    assert.equal(await st("GET", null), 401); assert.equal(await st("POST", null, line), 401); assert.equal(await st("POST", BO, line), 403); assert.equal(await st("PUT", BO, { party: BO, on: true }), 403);
+    v.people[BO] = { email: "ann@example.test", provider: "email" }; assert.equal(await st("PUT", BO, { person: 5 }), 403, "typing the owner's address into another sign-up isn't enough"); v.people[BO] = { email: "bo@example.test", provider: "google" };
+    assert.equal(await st("PUT", OWNER, { party: OWNER, on: true }), 200); assert.equal(await st("POST", BO, line), 200); assert.equal(v.state.used[BO], 10);
+    assert.equal(await st("POST", OWNER, line), 200); assert.equal(v.spoken.length, 1, "a line spoken before comes from the saved clips"); assert.equal(v.state.used[OWNER], undefined);
+    v.down = true; assert.equal(await st("POST", BO, { ...line, text: "Again" }), 502); assert.equal(v.state.used[BO], 10, "a failed line is given back"); v.down = false;
+    v.state.per_person = 12; assert.equal(await st("POST", BO, { ...line, text: "Too much now" }), 429);
+    for (const b of [{ ...line, text: "x".repeat(501) }, { ...line, voice: "../voices" }, { ...line, model: "other" }, { text: 5 }, null]) assert.equal(await st("POST", BO, b), 400);
+    for (const id of [OWNER, BO]) { const t = await (await v.call("GET", id)).text(); assert.ok(!t.includes(KEY) && !t.includes(SECRET)); assert.match(t, /Final Boss/); }
+    delete process.env.ELEVENLABS_API_KEY; assert.match((await (await v.call("GET", BO)).json()).off, /ELEVENLABS_API_KEY/); assert.equal(await st("POST", BO, line), 503);
+  } finally { v.stop(); }
+});
+test("the owner shares voices with a party, and a friend's phone speaks with them", async () => {
+  const v = await voiceServer(), db = fakeDb(), f = db.addParty("Friday crew", [OWNER, BO], { id: "00000000-0000-0000-0000-0000000000f1" });
+  const ph = async (uid) => { const p = await phone(db, [], uid, { skin: "halo" }); await p.context().route("**/api/voice", v.route); await p.reload(); return p; };
+  try {
+    const a = await ph(OWNER); await a.waitForSelector("#xiShare"); assert.match(await a.innerText("#xiShare"), /Friday crew/);
+    await a.click(`label:has([data-xiparty="${f.id}"])`); await until(() => v.state.shared.includes(f.id), "the party to be shared with"); await a.selectOption("#xiPerson", "5000"); await until(() => v.state.per_person === 5000, "the limit");
+    const b = await ph(BO); await b.waitForSelector("#voiceTest2"); assert.match(await b.innerText(".xi-box"), /shared with you/); assert.equal(await b.locator("#xiShare, #xiKeyInput, #xiKeyRemove").count(), 0);
+    await b.click("#voiceBtn"); await b.click("#voiceTest2"); await until(() => v.spoken.some((x) => /GoldenEye/.test(x)), "the line"); assert.ok(v.state.used[BO] > 0); await until(async () => (await b.innerText("#xiUsed")).replace(/\D/g, "") === String(v.state.used[BO]), "the count to update");
+    const store = await b.evaluate(() => JSON.stringify(localStorage)); assert.ok(!store.includes(KEY)); assert.equal(await b.evaluate(() => localStorage.getItem("pd.elevenKey")), null);
+    assert.equal(await b.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0); assert.deepEqual([a.errors, b.errors], [[], []]);
+    if (process.env.PD_SHOTS) { await a.locator("#xiShare").screenshot({ path: process.env.PD_SHOTS + "/v1.png" }); await b.locator(".xi-box").first().screenshot({ path: process.env.PD_SHOTS + "/v2.png" }); }
+    await a.context().close(); await b.context().close();
+  } finally { v.stop(); }
+});
 test("the server only hands out a public key", async () => {
   const { GET } = await import("../api/config.mjs"), jwt = (role) => `x.${b64({ role })}.y`, get = async (k) => { process.env.SUPABASE_URL = SB + "/"; process.env.SUPABASE_PUBLISHABLE_KEY = k; return (await GET()).json(); };
   assert.deepEqual(await get("sb_publishable_a"), { url: SB, key: "sb_publishable_a" }); assert.equal((await get(jwt("anon"))).url, SB);

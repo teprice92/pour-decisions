@@ -12,3 +12,10 @@ export function supabaseEnv() {
   if (!isPublic(key)) return { error: "SUPABASE_PUBLISHABLE_KEY isn't a publishable key" };
   return { url, key };
 }
+// For the server's own use only: this key can do anything in the database, so it must never be in an answer.
+export function secretEnv() {
+  const { url, key, error } = supabaseEnv(), secret = pick("SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY").trim();
+  const voice = pick("ELEVENLABS_API_KEY").trim(), owner = pick("VOICE_OWNER_EMAIL").trim().toLowerCase();
+  const missing = [!voice && "ELEVENLABS_API_KEY", !owner && "VOICE_OWNER_EMAIL", !secret && "SUPABASE_SECRET_KEY"].filter(Boolean);
+  return error ? { error } : missing.length ? { error: `Not set: ${missing.join(", ")}` } : { url, key, secret, voice, owner };
+}

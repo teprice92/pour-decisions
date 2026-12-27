@@ -12,7 +12,7 @@ You need free accounts on Vercel and Google Cloud. The database (Supabase) is cr
 ## 2. Database (still in Vercel)
 
 1. In the project, open **Storage**, choose **Supabase**, and create a database on the free plan in a region near you. If it asks, connect it to this project for both Production and Preview.
-2. Open the new database in Supabase from there. In **SQL Editor**, paste all of [`supabase/migrations/0001_history.sql`](../supabase/migrations/0001_history.sql) and tap **Run**. Run it only once. Then do the same with every later file in that folder, in order: [`0002_settings.sql`](../supabase/migrations/0002_settings.sql) saves each person's settings, and [`0003_live.sql`](../supabase/migrations/0003_live.sql) lets a party play live on several phones. If you set the site up before a file was added, run just the new one.
+2. Open the new database in Supabase from there. In **SQL Editor**, paste all of [`supabase/migrations/0001_history.sql`](../supabase/migrations/0001_history.sql) and tap **Run**. Run it only once. Then do the same with every later file in that folder, in order: [`0002_settings.sql`](../supabase/migrations/0002_settings.sql) saves each person's settings, and [`0003_live.sql`](../supabase/migrations/0003_live.sql) lets a party play live on several phones, and [`0004_voices.sql`](../supabase/migrations/0004_voices.sql) is for sharing voices (below). If you set the site up before a file was added, run just the new one.
 3. Back in Vercel, go to **Deployments** and redeploy the latest production deployment, so it picks up the new settings.
 4. Open `/api/config` on that address. It should show a URL and a publishable key. If it says `off`, it also says what's missing. In that case add `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` yourself under **Settings → Environment Variables**, with the values from Supabase's API settings, then redeploy. Never use the secret key for these.
 
@@ -23,6 +23,19 @@ You need free accounts on Vercel and Google Cloud. The database (Supabase) is cr
 3. Create an **OAuth client ID** of type **Web application**, with the Supabase callback URL as an **Authorized redirect URI**.
 4. Paste the client ID and secret into Supabase's Google page and turn the provider on.
 5. In Supabase, open **Authentication → URL Configuration**. Set **Site URL** to your main Vercel address (under **Domains**, not the long one of a single deployment), and add that address followed by `/**` under **Redirect URLs**. Add each test address you want to sign in on the same way.
+
+## 4. Shared ElevenLabs voices (optional)
+
+Members of the parties you choose can then use your voices, without ever seeing your key.
+
+1. Run [`0004_voices.sql`](../supabase/migrations/0004_voices.sql) in Supabase's SQL Editor.
+2. On elevenlabs.io, make a new API key with only **Text to Speech**, **Sound Effects** and **Voices: read**, and a **credit limit**.
+3. In Vercel, under **Settings → Environment Variables**, add these for Production, marked as sensitive:
+   - `ELEVENLABS_API_KEY`: that key.
+   - `VOICE_OWNER_EMAIL`: the Google address you sign in to the app with. Only this account can choose who gets the voices.
+   - Check that `SUPABASE_SECRET_KEY` or `SUPABASE_SERVICE_ROLE_KEY` is there too. If not, add `SUPABASE_SECRET_KEY` with the secret key from Supabase's API key settings. The server uses it to count usage; it's never sent to a phone.
+4. Redeploy the latest production deployment.
+5. In the app, sign in and go to **History → Settings → 🎁 Share your voices**. Tick the parties and set the limits.
 
 ## Check it
 

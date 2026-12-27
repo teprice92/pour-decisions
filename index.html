@@ -3030,15 +3030,47 @@ html.has-dialog { overflow: hidden; }
   const xiMonth = () => new Date().toISOString().slice(0, 7);
   const xiUsed = (c = xiCfg()) => c.used[xiMonth()] || 0;
   let xiVoiceList = null, xiKeyBad = false, xiWarned = false;
-  const xiReady = () => !!xiKey() && !xiKeyBad && navigator.onLine !== false;
+  // Two ways to get voices: this phone's own key ("own"), or the site owner's through /api/voice ("shared"), for the
+  // owner and the parties they share with. The shared key never reaches a phone, and the server does the counting.
+  // Shared is what /api/voice last answered for the signed-in person, or null.
+  let Shared = null, sharedAt = 0, sharedFull = false;
+  const xiMode = () => (xiKey() && !xiKeyBad ? "own" : Shared?.allowed ? "shared" : "");
+  const xiReady = () => navigator.onLine !== false && (xiMode() === "own" || (xiMode() === "shared" && !sharedFull));
+  const xiLib = (c = xiCfg()) => (xiMode() === "shared" ? Shared.voices : c.lib);
+  const xiKnown = (id, c) => xiMode() !== "shared" || [...XI_VOICES, ...xiLib(c)].some((v) => v.id === id); // a voice picked with another key may not be there
+  async function sharedCall(method, body) {
+    const { data } = await Cloud.sb.auth.getSession(); if (!data.session) throw new Error("signed out");
+    return fetch("api/voice", { method, headers: { authorization: `Bearer ${data.session.access_token}`, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  }
+  function takeShared(d) {
+    const had = Shared?.allowed, num = (x) => (Number.isFinite(x) ? x : 0);
+    Shared = !d || typeof d !== "object" ? null : d.off ? { off: String(d.off).slice(0, 120), voices: [] } : { allowed: !!d.allowed, owner: !!d.owner, used: num(d.used), limit: d.limit == null ? null : num(d.limit), person: num(d.per_person), total: num(d.total), friends: num(d.friends_used),
+      parties: Array.isArray(d.parties) ? d.parties.map(String) : [], voices: (Array.isArray(d.voices) ? d.voices : []).filter((v) => v && /^[A-Za-z0-9]{16,32}$/.test(v.id)).map((v) => ({ id: v.id, name: String(v.name || "Voice").slice(0, 80) })) };
+    sharedFull = false; syncVoiceBtn();
+    if (Shared?.allowed && !had && !xiKey() && !S.voice && !lsGet("pd.voiceTold")) { lsSet("pd.voiceTold", "1"); toast("🎙️ You can use lifelike announcer voices now. Tap the microphone to turn them on.", 5000); }
+    if (S.tab === "history") renderWhenFree();
+  }
+  // asked after signing in, when the parties change, and now and then
+  async function sharedLook(now) {
+    if (!Cloud.user || !Cloud.sb) { if (Shared) { Shared = null; syncVoiceBtn(); } return; }
+    if (!now && Date.now() - sharedAt < 9e5) return; sharedAt = Date.now();
+    try { const q = await sharedCall("GET"); if (q.status === 404) return; if (q.ok) takeShared(await q.json()); else sharedAt = 0; } catch { sharedAt = 0; }
+  }
+  async function sharedClip(body) {
+    const q = await sharedCall("POST", body), used = +q.headers.get("x-voice-used");
+    if (q.ok) { if (used && Shared) { Shared.used = used; const el = $("#xiUsed"); if (el) el.textContent = used.toLocaleString(); } return q.blob(); }
+    if (q.status === 429) { sharedFull = true; toast(`${(await q.json().catch(() => ({}))).why === "total" ? "The shared voices are used up for this month" : "You've used your share of the voices this month"}, so the phone's own voice is taking over.`, 5000); }
+    if (q.status === 403) sharedLook(true);
+    throw new Error("shared " + q.status);
+  }
   function xiVoiceFor(skin = S.skin) {
     const c = xiCfg(), base = skinBase(skin);
-    if (c.theme[base]) return c.theme[base];
+    if (c.theme[base] && xiKnown(c.theme[base], c)) return c.theme[base];
     if (c.match) {
-      for (const [id, list] of [...Object.entries(XI_PREFER), ...XI_BACKUP]) if (list.includes(base) && c.lib.some((v) => v.id === id)) return id;
+      for (const [id, list] of [...Object.entries(XI_PREFER), ...XI_BACKUP]) if (list.includes(base) && xiLib(c).some((v) => v.id === id)) return id;
       for (const [id, list] of Object.entries(XI_THEME)) if (list.includes(base)) return id;
     }
-    return c.voice;
+    return xiKnown(c.voice, c) ? c.voice : XI_VOICES[2].id;
   }
   // one <audio> element, unlocked by the first tap, so phones let it play later without a tap
   const xiAudio = new Audio();
@@ -3054,6 +3086,11 @@ html.has-dialog { overflow: hidden; }
     const req = new Request(`https://pour-decisions.voice/${encodeURIComponent(id)}`);
     let cache = null;
     try { cache = await caches.open(XI_CACHE); const hit = await cache.match(req); if (hit) { const u = URL.createObjectURL(await hit.blob()); xiMem.set(id, u); return u; } } catch { /* no Cache Storage here */ }
+    const store = async (blob) => {
+      try { if (cache) await cache.put(req, new Response(blob, { headers: { "Content-Type": "audio/mpeg" } })); } catch { /* storage full: still plays */ }
+      const u = URL.createObjectURL(blob); xiMem.set(id, u); return u;
+    };
+    if (xiMode() === "shared") return store(await sharedClip({ text, voice, model: c.model }));
     if (c.cap && xiUsed(c) + text.length > c.cap) {
       if (!xiWarned) { xiWarned = true; toast("This phone hit its monthly ElevenLabs limit, so the phone's own voice is taking over."); }
       throw new Error("cap");
@@ -3067,8 +3104,7 @@ html.has-dialog { overflow: hidden; }
     if (!res.ok) throw new Error("tts " + res.status);
     const blob = await res.blob();
     const n = xiCfg(); n.used[xiMonth()] = xiUsed(n) + text.length; xiSaveCfg(n);
-    try { if (cache) await cache.put(req, new Response(blob, { headers: { "Content-Type": "audio/mpeg" } })); } catch { /* storage full: still plays */ }
-    const u = URL.createObjectURL(blob); xiMem.set(id, u); return u;
+    return store(blob);
   }
   // Short sound effects for big moments (a win, a penalty, a big pour), made once per theme with ElevenLabs'
   // sound-effects model and saved with the spoken lines. Off unless the owner turns it on; each one counts as
@@ -3092,12 +3128,16 @@ html.has-dialog { overflow: hidden; }
         const cache = await caches.open(XI_CACHE), hit = await cache.match(req);
         if (hit) url = URL.createObjectURL(await hit.blob());
         else {
+          const text = `${STING_EVENT[ev]}, ${STING_MOOD[base] || "upbeat party game"} style, for a drinking game app`; let blob;
+          if (xiMode() === "shared") blob = await sharedClip({ sfx: text });
+          else {
           if (c.cap && xiUsed(c) + STING_COST > c.cap) return;
           const res = await fetch(`${XI_API}/v1/sound-generation?output_format=mp3_44100_64`, { method: "POST", headers: { "xi-api-key": xiKey(), "Content-Type": "application/json", Accept: "audio/mpeg" },
-            body: JSON.stringify({ text: `${STING_EVENT[ev]}, ${STING_MOOD[base] || "upbeat party game"} style, for a drinking game app`, duration_seconds: 2, prompt_influence: 0.6 }) });
+            body: JSON.stringify({ text, duration_seconds: 2, prompt_influence: 0.6 }) });
           if (res.status === 401 || res.status === 403) return;
           if (!res.ok) return;
-          const blob = await res.blob(), n = xiCfg(); n.used[xiMonth()] = xiUsed(n) + STING_COST; xiSaveCfg(n);
+          blob = await res.blob(); const n = xiCfg(); n.used[xiMonth()] = xiUsed(n) + STING_COST; xiSaveCfg(n);
+          }
           try { await cache.put(req, new Response(blob, { headers: { "Content-Type": "audio/mpeg" } })); } catch { /* storage full */ }
           url = URL.createObjectURL(blob);
         }
@@ -3141,10 +3181,24 @@ html.has-dialog { overflow: hidden; }
   }
   setTimeout(xiAutoLoad, 2500);
   window.addEventListener("online", () => setTimeout(xiAutoLoad, 1500));
-  function xiSettingsHTML() {
-    const key = xiKey();
-    if (!key) {
-      return `<div class="xi-box stack" style="gap:8px">
+  // for the site's owner: which parties get the voices, and the limits
+  function xiShareHTML() {
+    if (!Shared?.owner) return "";
+    const pick = (id, v, list) => `<select id="${id}">${[...new Set([...list, v])].sort((a, b) => a - b).map((x) => `<option value="${x}" ${x === v ? "selected" : ""}>${x ? x.toLocaleString() + " characters a month" : "Nothing"}</option>`).join("")}</select>`;
+    return `<div class="xi-box stack" id="xiShare" style="gap:8px">
+      <div><b>🎁 Share your voices</b></div>
+      <div class="muted" style="font-size:.88rem">Members of the parties you tick get these voices on their own phones, using this site's ElevenLabs key. They never see the key. Anyone who joins with a party's invite link counts as a member.</div>
+      ${Parties.length ? Parties.map((p) => `<label class="pick" style="align-self:flex-start"><input type="checkbox" data-xiparty="${p.id}" ${Shared.parties.includes(p.id) ? "checked" : ""}><span>${esc(p.name)} · ${p.members.length} member${p.members.length === 1 ? "" : "s"}</span></label>`).join("") : `<div class="muted">Make a party first, under ☁️ Online backup.</div>`}
+      <div class="row"><label class="field" style="flex:1 1 200px">Limit for each friend${pick("xiPerson", Shared.person, [0, 5000, 10000, 20000, 50000])}</label>
+        <label class="field" style="flex:1 1 200px">Limit for all friends together${pick("xiTotal", Shared.total, [0, 10000, 30000, 60000, 100000, 300000])}</label></div>
+      <div class="muted" style="font-size:.85rem">Friends used <b class="num">${Shared.friends.toLocaleString()}</b> characters this month. Your own use through the site: <b class="num">${Shared.used.toLocaleString()}</b>, which these limits don't stop. A line someone has already heard is saved online and costs nothing again.</div>
+    </div>`;
+  }
+  const xiSettingsHTML = () => xiOwnHTML() + xiShareHTML();
+  function xiOwnHTML() {
+    const key = xiKey(), shared = !key && xiMode() === "shared";
+    if (!key && !shared) {
+      return `${Shared?.off && Cloud.user ? `<div class="muted" style="font-size:.85rem">Shared voices aren't set up on this site. ${esc(Shared.off)}</div>` : ""}<div class="xi-box stack" style="gap:8px">
         <div><b>✨ ElevenLabs voices</b> <span class="muted">· off</span></div>
         <div class="muted" style="font-size:.88rem">Lifelike voices for the announcer, from your own ElevenLabs account. Each theme gets a matching voice. The key is saved only on this phone. It's never synced, backed up, or shared, so nobody else can use your credits.</div>
         <div class="row"><input type="password" id="xiKeyInput" placeholder="ElevenLabs API key" autocomplete="off" spellcheck="false" style="flex:1 1 200px"><button class="btn" type="button" id="xiKeySave">Save key</button></div>
@@ -3155,11 +3209,11 @@ html.has-dialog { overflow: hidden; }
           <li>Paste the key here. Enter it only on your own phone.</li></ol></details>
       </div>`;
     }
-    const c = xiCfg(), list = [...XI_VOICES, ...c.lib.filter((v) => !XI_VOICES.some((x) => x.id === v.id))];
+    const c = xiCfg(), list = [...XI_VOICES, ...xiLib(c).filter((v) => !XI_VOICES.some((x) => x.id === v.id))];
     const opts = (cur) => list.map((v) => `<option value="${esc(v.id)}" ${v.id === cur ? "selected" : ""}>${esc(v.name)}</option>`).join("");
     const base = skinBase(S.skin), themeName = SKINS[S.skin]?.label || "this theme";
     return `<div class="xi-box stack" style="gap:8px">
-      <div><b>✨ ElevenLabs voices</b> <span class="muted">· ${xiKeyBad ? "key not accepted" : "on for this phone"}</span></div>
+      <div><b>✨ ElevenLabs voices</b> <span class="muted">· ${shared ? (Shared.owner ? "on, with this site's key" : "shared with you") : xiKeyBad ? "key not accepted" : "on for this phone"}</span></div>
       <label class="pick" style="align-self:flex-start"><input type="checkbox" id="xiMatch" ${c.match ? "checked" : ""}><span>Match a voice to each theme</span></label>
       <div class="row">
         <label class="field" style="flex:1 1 200px">${c.match ? "Voice for themes without a match" : "Announcer voice"}<select id="xiVoice">${opts(c.voice)}</select></label>
@@ -3167,13 +3221,13 @@ html.has-dialog { overflow: hidden; }
       </div>
       <div class="row">
         <label class="field" style="flex:1 1 200px">Quality<select id="xiModel">${Object.entries(XI_MODELS).map(([k, l]) => `<option value="${k}" ${k === c.model ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-        <label class="field" style="flex:1 1 200px">Limit on this phone<select id="xiCap">${[[0, "No limit"], [5000, "5,000 characters a month"], [10000, "10,000 characters a month"], [30000, "30,000 characters a month"], [100000, "100,000 characters a month"]].map(([v, l]) => `<option value="${v}" ${v === c.cap ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        ${shared ? "" : `<label class="field" style="flex:1 1 200px">Limit on this phone<select id="xiCap">${[[0, "No limit"], [5000, "5,000 characters a month"], [10000, "10,000 characters a month"], [30000, "30,000 characters a month"], [100000, "100,000 characters a month"]].map(([v, l]) => `<option value="${v}" ${v === c.cap ? "selected" : ""}>${l}</option>`).join("")}</select></label>`}
       </div>
-      <div class="muted" style="font-size:.85rem">This month on this phone: <b class="num">${xiUsed(c).toLocaleString()}</b> characters sent to ElevenLabs${c.cap ? ` of ${c.cap.toLocaleString()}` : ""}. Lines that were already spoken are saved here and cost nothing again. A busy night is usually a few thousand characters. The key is saved only on this phone and never synced or backed up.</div>
+      ${shared ? (Shared.owner ? "" : `<div class="muted" style="font-size:.85rem">${sharedFull ? "This month's voices are used up, so the phone's own voice is speaking." : `You've used <b class="num" id="xiUsed">${Shared.used.toLocaleString()}</b>${Shared.limit != null ? ` of ${Shared.limit.toLocaleString()}` : ""} characters this month.`} A busy night is usually a few thousand. Lines that were already spoken cost nothing again.</div>`) : `<div class="muted" style="font-size:.85rem">This month on this phone: <b class="num">${xiUsed(c).toLocaleString()}</b> characters sent to ElevenLabs${c.cap ? ` of ${c.cap.toLocaleString()}` : ""}. Lines that were already spoken are saved here and cost nothing again. A busy night is usually a few thousand characters. The key is saved only on this phone and never synced or backed up.</div>`}
       ${XI_TAGGED.has(c.model) ? `<div class="muted" style="font-size:.85rem">On ${c.model === "eleven_v4" ? "v4" : "v3"}, each theme performs its lines${XI_TAGS[base] ? `. ${esc(themeName)} uses <b>${esc(XI_TAGS[base])}</b>` : ""}. These models use about twice the credits of Flash or Turbo, and take a moment longer to start talking.</div>` : ""}
       <label class="pick" style="align-self:flex-start"><input type="checkbox" id="xiSfx" ${c.sfx ? "checked" : ""}><span>Sound stingers for wins, penalties, and big pours</span></label>
       ${c.sfx ? `<div class="muted" style="font-size:.85rem">Each theme makes its 3 stingers once, about ${STING_COST} credits each, then they're saved on this phone. They play when sound effects are on.</div>` : ""}
-      <div class="row"><button class="btn" type="button" id="voiceTest2">Test this theme's voice</button><button class="btn ghost" type="button" id="xiVoices">${c.lib.length ? "Reload my voice library" : "Load my voice library"}</button><button class="btn ghost danger" type="button" id="xiKeyRemove">Remove key from this phone</button></div>
+      <div class="row"><button class="btn" type="button" id="voiceTest2">Test this theme's voice</button>${shared ? `</div></div>` : `<button class="btn ghost" type="button" id="xiVoices">${c.lib.length ? "Reload my voice library" : "Load my voice library"}</button><button class="btn ghost danger" type="button" id="xiKeyRemove">Remove key from this phone</button></div>
       ${xiVoiceList && !xiVoiceList.length ? `<div class="muted" style="font-size:.85rem">This key can't list your voice library (it needs "Voices: read"), so only premade voices and ones you add by ID are shown.</div>` : ""}
       <details class="xi-help"><summary>Add more voices</summary>
         <ol><li>On elevenlabs.io, open the <b>Voice Library</b>, find a voice you like, and tap <b>Add to My Voices</b>. You can also design a voice from a description, or clone your own (or your friend's, with permission).</li>
@@ -3181,10 +3235,17 @@ html.has-dialog { overflow: hidden; }
         <li>No "Voices: read" on your key? Copy the voice's ID from elevenlabs.io and add it here:</li></ol>
         <div class="row" style="margin-top:6px"><input type="text" id="xiAddId" placeholder="Voice ID" autocomplete="off" spellcheck="false" style="flex:1 1 160px"><input type="text" id="xiAddName" placeholder="Name (optional)" style="flex:1 1 120px"><button class="btn" type="button" id="xiAddBtn">Add voice</button></div>
       </details>
-    </div>`;
+    </div>`}`;
   }
   $("#view-history").addEventListener("change", (e) => {
     const t = e.target, c = xiCfg();
+    if (t.dataset.xiparty || t.id === "xiPerson" || t.id === "xiTotal") {
+      t.disabled = true;
+      sharedCall("PUT", t.dataset.xiparty ? { party: t.dataset.xiparty, on: t.checked } : t.id === "xiPerson" ? { person: +t.value } : { total: +t.value })
+        .then(async (q) => { if (!q.ok) throw new Error(q.status); takeShared(await q.json()); toast(t.dataset.xiparty ? (t.checked ? `${partyBy(t.dataset.xiparty)?.name || "The party"} has your voices now` : "No longer shared with that party") : "Limit changed"); })
+        .catch(() => { toast("That didn't save. Check the internet connection and try again."); if (S.tab === "history") renderHistory(); });
+      return;
+    }
     if (t.id === "xiMatch") c.match = t.checked;
     else if (t.id === "xiVoice") c.voice = t.value;
     else if (t.id === "xiThemeVoice") { if (t.value) c.theme[skinBase(S.skin)] = t.value; else delete c.theme[skinBase(S.skin)]; }
@@ -3351,7 +3412,7 @@ html.has-dialog { overflow: hidden; }
     return `<div class="stack" id="extrasSettings" style="gap:10px">
       <div class="eyebrow">Announcer, vibration, and controllers</div>
       <div class="row">
-        <button class="btn" type="button" id="voiceBtn" aria-pressed="${!!S.voice}" ${canSpeak || xiKey() ? "" : "disabled"}>${S.voice ? "🎙️ Announcer on" : "🎙️ Announcer off"}</button>
+        <button class="btn" type="button" id="voiceBtn" aria-pressed="${!!S.voice}" ${canSpeak || xiKey() || xiMode() ? "" : "disabled"}>${S.voice ? "🎙️ Announcer on" : "🎙️ Announcer off"}</button>
         <button class="btn" type="button" id="vibeBtn" aria-pressed="${S.vibrate !== false}">${S.vibrate !== false ? "📳 Vibration on" : "📳 Vibration off"}</button>
         <button class="btn" type="button" id="confettiBtn" aria-pressed="${S.confetti !== false}">${S.confetti !== false ? "🎉 Confetti on" : "🎉 Confetti off"}</button>
         <button class="btn" type="button" id="animArtBtn" aria-pressed="${S.animArt !== false}">${S.animArt !== false ? "🌌 Moving backgrounds on" : "🌌 Moving backgrounds off"}</button>
@@ -6928,7 +6989,7 @@ html.has-dialog { overflow: hidden; }
   }
   function cloudUser(ev, session) {
     const was = Cloud.user?.id; Cloud.user = session?.user || null;
-    if (!Cloud.user) { Cloud.state = "idle"; Cloud.bin = []; Cloud.binList = null; Cloud.known = new Set(); if (Cloud.raw) { setParties([]); Cloud.raw = null; Live.list = []; renderWhenFree(); } return cloudUI(); }
+    if (!Cloud.user) { Cloud.state = "idle"; Cloud.bin = []; Cloud.binList = null; Cloud.known = new Set(); if (Cloud.raw) { setParties([]); Cloud.raw = null; Live.list = []; renderWhenFree(); } Cloud.voiceFor = null; sharedLook(); return cloudUI(); }
     Cloud.uid = Cloud.user.id;
     const mem = cloudMem();
     // someone else signed in on this phone: ask before its nights go into their account
@@ -7110,6 +7171,7 @@ html.has-dialog { overflow: hidden; }
     if (Cloud.user && Cloud.user.id !== uid0) return cloudSync();
     if (Cloud.again) { Cloud.again = false; clearTimeout(Cloud.timer2); Cloud.timer2 = setTimeout(() => { Cloud.timer2 = null; cloudSync(); }, 300); return; }
     partyInvite(); liveLook();
+    const ps = Parties.map((p) => p.id).join(); sharedLook(ps !== Cloud.voiceFor); Cloud.voiceFor = ps;
   }
   async function cloudSettled() { await cloudSync(); for (let i = 0; i < 100 && (Cloud.busy || Cloud.timer2); i++) await new Promise((r) => setTimeout(r, 100)); }
   async function cloudBin() {
@@ -8662,7 +8724,7 @@ html.has-dialog { overflow: hidden; }
   // the announcer can be switched from the header on every tab, or from Settings
   function syncVoiceBtn() {
     const b = $("#voiceHdrBtn"); if (!b) return;
-    b.hidden = !canSpeak && !xiKey();
+    b.hidden = !canSpeak && !xiKey() && !xiMode();
     b.setAttribute("aria-pressed", String(!!S.voice));
     b.title = S.voice ? "Announcer on. Tap to mute." : "Announcer off. Tap to turn on.";
   }
