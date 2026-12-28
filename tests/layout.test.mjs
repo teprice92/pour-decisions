@@ -68,3 +68,14 @@ test("works offline once saved", async () => {
   await p.fill("#catSearch", "GoldenEye");
   await until(async () => /GoldenEye 007/.test(await p.innerText("#view-games")), "the N64 list offline"); await p.context().close();
 });
+test("a #games link opens the Games tab on that console", async () => {
+  const p = await open(browser, web.url + "#games=ps2", state(night()));
+  const at = () => p.evaluate(() => [document.querySelector("#view-games").hidden, document.querySelector("#catConsoleSel")?.value, location.hash]);
+  assert.deepEqual(await at(), [false, "ps2", ""]);
+  // while it's already open, on a console there's no list for, and with no console at all
+  for (const [hash, want] of [["#games=dreamcast", "dreamcast"], ["#games=saturn", "all"], ["#games=gc", "gc"], ["#games", "all"]]) {
+    await p.click("#tab-spin"); await p.evaluate((h) => { location.hash = h; }, hash);
+    await until(async () => { const [hidden, c, h] = await at(); return !hidden && c === want && h === ""; }, hash);
+  }
+  assert.deepEqual((await saved(p)).night.players.length, 3); assert.deepEqual(p.errors, []); await p.context().close();
+});
