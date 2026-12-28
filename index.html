@@ -6713,6 +6713,13 @@ html.has-dialog { overflow: hidden; }
       if (S.sync) syncLeave();
       Sync.prefill = j[1].toUpperCase(); openSheet("sync"); return;
     }
+    // "#games=ps2" opens the Games tab on that console (Pixel Portal's Games button uses it)
+    const g = location.hash.match(/^#games(?:=([a-z0-9]+))?$/);
+    if (g) {
+      try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+      catConsole = CATALOG.some((c) => c.id === g[1]) ? g[1] : "all"; catQuery = ""; catLimit = 150;
+      setTab("games"); window.scrollTo({ top: 0, behavior: "auto" }); return;
+    }
     const m = location.hash.match(/^#night=(.+)$/); if (!m) return;
     try { incomingNight = await unpackNight(m[1]); openSheet("import"); }
     catch { toast("That night link didn't work. Ask for a fresh one."); }
