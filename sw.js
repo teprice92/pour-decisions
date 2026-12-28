@@ -16,6 +16,8 @@ const SHELL_FILES = [
   "./icons/icon-maskable-512.png",
   "./icons/apple-touch-icon.png",
   "./icons/favicon-32.png",
+  "./widget/pour-app-bridge.mjs",
+  "./widget/pour-night.mjs",
 ];
 const NETWORK_TIMEOUT_MS = 3500;
 // complete game lists for the Games tab; saved in the background after install

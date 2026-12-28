@@ -6805,6 +6805,7 @@ html.has-dialog { overflow: hidden; }
       const info = { code, ...(r.crew ? { crew: true } : {}), ...(/^[\w-]{1,64}$/.test(r.party || "") ? { party: r.party } : {}) };
       if (!same(S.sync, info)) { S.sync = info; Sync.applying = true; save(); Sync.applying = false; }
       await c.take(r); if (dead) return;
+      bridgePull();
       if (r.xrev > c.xrev) { c.xrev = r.xrev; for (const [k, b] of [["history", r.hist], ["music", r.music]]) if (b) await onSyncMessage(`${topic}/${k}`, unb64u(b)); }
       fails = 0; if (!c.connected) { c.connected = true; Sync.status = "on"; syncUI(); syncPush(); }
     };
@@ -6851,8 +6852,8 @@ html.has-dialog { overflow: hidden; }
     if (Sync.client !== c) return;
     if (!r) return liveGone();
     if (r.ok) {
-      c.nudge();
-      if (closing) { Sync.inflight = null; return liveDrop(); }
+      c.nudge(); bridgePublish();
+      if (closing) { Sync.inflight = null; bridgeEnd(); return liveDrop(); }
       if (r.rev > c.rev) { c.rev = r.rev; onShared({ v: Sync.v, from: S.deviceId, id, parent: canon?.id || null, data: liveClean(d) }); } // agreed
       if (Sync.inflight?.id === id) Sync.inflight = null;
     } else { Sync.inflight = null; await c.take(r); }
@@ -6874,6 +6875,7 @@ html.has-dialog { overflow: hidden; }
     syncDisconnect(); syncReset(); S.sync = null; file(night); if (rules) S.houseRules = rules;
     S.night = newNight(crew); S.night.perPlayer = night.perPlayer; if (night.party) S.night.party = night.party;
     form = null; mainWheel._parked = false; save(); syncUI(); renderWhenFree(); setTimeout(liveLook, 1500);
+    bridgeEnd();
     toast("Another phone ended the night. It's saved in History."); openSheet("recap", night);
   }
   // opens a room for this phone's night; false when the party is already playing another one
@@ -6894,12 +6896,13 @@ html.has-dialog { overflow: hidden; }
     Live.keep = null; Sync.joining = false; syncReset(); S.sync = { code: to, ...(party ? { crew: true, party } : {}) };
     setCanon(base.id, base.data); Sync.last = stable(base.data); Sync.applying = true; save(); Sync.applying = false;
     try { await liveConnect(to); } catch { Sync.status = "reconnecting"; syncUI(); } // tried again by syncResume
+    bridgePublish();
     return true;
   }
   async function liveJoin(code) {
     syncReset(); Sync.last = stable(shared()); Sync.joining = true; // never push this phone's night over the shared one
     try { await liveConnect(code); } catch (e) { Sync.joining = false; S.sync = null; Sync.status = "off"; save(); syncUI(); throw e; }
-    Sync.joining = false; Live.clash = ""; delete S.liveOff; save(); syncPush();
+    Sync.joining = false; Live.clash = ""; delete S.liveOff; save(); syncPush(); bridgePublish();
   }
   // a party's night goes live by itself once it has started
   async function liveAuto() {
@@ -7004,6 +7007,7 @@ html.has-dialog { overflow: hidden; }
   }
   function cloudUser(ev, session) {
     const was = Cloud.user?.id; Cloud.user = session?.user || null;
+    if (was !== Cloud.user?.id) { Bridge = null; BridgeLink = null; BridgePartiesSig = ""; } // a new account gets its own device row
     if (!Cloud.user) { Cloud.state = "idle"; Cloud.bin = []; Cloud.binList = null; Cloud.known = new Set(); if (Cloud.raw) { setParties([]); Cloud.raw = null; Live.list = []; renderWhenFree(); } Cloud.voiceFor = null; sharedLook(); return cloudUI(); }
     Cloud.uid = Cloud.user.id;
     const mem = cloudMem();
@@ -7255,7 +7259,70 @@ html.has-dialog { overflow: hidden; }
     const raw = cleanParties(list), changed = !same(raw, Cloud.raw); Cloud.raw = raw;
     Parties = raw.filter((p) => !p.personal).map((p) => ({ ...p, me: p.members.find((m) => m.uid === Cloud.uid) }));
     if (changed && !quiet) renderWhenFree();
+    bridgePublishParties();
   }
+  // ---------- Widget bridge: signed-in widgets find tonight's night ----------
+  // Party nights already announce themselves in public.live (0003), so a signed-in widget finds
+  // those with no help from here. This bridge (widget/pour-app-bridge.mjs) covers the rest:
+  // publish() after a live save announces personal nights and creates the link row the Part 2
+  // event log hangs off, publishParties() mirrors the party list, end() closes the link when the
+  // night ends, and pull() folds widget-written events back in (writing is off by default, so
+  // pull() normally finds nothing). Every call is silent on failure: before the widget migration
+  // is applied the pd_* functions don't exist, and the app must behave exactly as it does today.
+  let Bridge = null, BridgeLink = null, BridgePullAt = 0, BridgePartiesSig = "";
+  const bridgeDeviceId = () => {
+    let id = lsGet("pd.widgetDevice");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id || "")) {
+      id = crypto.randomUUID ? crypto.randomUUID() : uid() + "-" + uid() + "-4000-8000-" + uid() + uid();
+      lsSet("pd.widgetDevice", id);
+    }
+    return id;
+  };
+  async function bridge() {
+    if (Bridge) return Bridge;
+    if (!Cloud.user || !Cloud.sb) return null;
+    try {
+      const m = await import("./widget/pour-app-bridge.mjs");
+      Bridge = m.createAppBridge({
+        deviceId: bridgeDeviceId(),
+        rpc: async (n, a) => { const { data, error } = await Cloud.sb.rpc(n, a); if (error) throw error; return data; },
+      });
+    } catch { Bridge = null; } // offline shell without the module, or an old cached page
+    return Bridge;
+  }
+  function bridgePublish() {
+    if (!Cloud.user || !Cloud.sb || !S.sync || !isLive(S.sync.code)) return;
+    const night = N(), code = S.sync.code, party = partyBy(S.sync.party || night.party) || null;
+    bridge().then((b) => b && b.publish(night, code, party)).then((id) => { if (id) BridgeLink = id; }).catch(() => {});
+  }
+  function bridgePublishParties() {
+    if (!Cloud.user || !Cloud.sb || !Parties.length) return;
+    const sig = Parties.map((x) => x.id + ":" + x.name).join("|");
+    if (sig === BridgePartiesSig) return;
+    BridgePartiesSig = sig;
+    bridge().then((b) => b && b.publishParties(Parties)).catch(() => { BridgePartiesSig = ""; });
+  }
+  function bridgeEnd() {
+    const id = BridgeLink; BridgeLink = null;
+    if (!Cloud.user || !Cloud.sb) return;
+    bridge().then((b) => b && b.end(id || undefined)).catch(() => {});
+  }
+  // Fold events other devices wrote (Part 2, off by default) into this phone's night. Only applies
+  // if the night wasn't edited while the pull ran; the next refresh folds again either way.
+  async function bridgePull(force = false) {
+    if (!Cloud.user || !Cloud.sb || !S.sync || !isLive(S.sync.code) || !BridgeLink) return;
+    if (!force && Date.now() - BridgePullAt < 15000) return;
+    BridgePullAt = Date.now();
+    const before = N(), sig = stable(before), code = S.sync.code, link = BridgeLink;
+    try {
+      const b = await bridge(); if (!b) return;
+      const r = await b.pull(before, code, link);
+      if (!r.changed || N() !== before || stable(N()) !== sig) return;
+      const night = cleanNight(r.night); if (!night) return;
+      S.night = night; save(); renderWhenFree(); syncPush();
+    } catch { /* migration not applied, offline, or writing still off: nothing to fold */ }
+  }
+
   const partyLastNight = (id) => S.archive.filter((x) => x.party === id).slice(-1)[0];
   const partyPeople = (id) => { const m = new Map(); [...S.archive, N()].filter((x) => x.party === id).forEach((x) => x.players.forEach((p) => { if (p.name.trim()) m.set(nameKey(p.name), p.name.trim()); })); partyBy(id)?.members.forEach((x) => x.names.forEach((nm) => { if (!m.has(nameKey(nm))) m.set(nameKey(nm), nm); })); return m; };
   const crewPlayer = (p, titles, per) => Object.assign(mkPlayer(p.name, titles, Math.max(per, titles.length)), { emoji: p.emoji, color: p.color, art: p.art, pic: p.pic, picSrc: p.picSrc, picCrop: p.picCrop, nicks: p.nicks, glass: p.glass, winLine: p.winLine, drinkLine: p.drinkLine });
@@ -8032,7 +8099,10 @@ html.has-dialog { overflow: hidden; }
 
   // ---------- History ----------
   // wrap up tonight: archive it and start the next night ("same" keeps games and players, "keep" just the crew)
-  function endNight(mode) {
+  async function endNight(mode) {
+    // fold in anything a widget wrote, but never hold the night hostage to the network
+    await Promise.race([bridgePull(true), new Promise((r) => setTimeout(r, 2000))]).catch(() => {});
+    bridgeEnd();
     if (skinBase(S.skin) === "majora") {
       const d = document.createElement("div"); d.className = "dawn"; d.setAttribute("role", "status");
       d.innerHTML = "<div><b>Dawn of<br>The Final Day</b><span>-24 Hours Remain-</span></div>";
