@@ -309,7 +309,7 @@ async function voiceServer() {
     const a = JSON.parse(o.body), s = v.state, friend = a.p_user === BO && s.shared.length > 0, fn = u.pathname.split("/").pop();
     if (fn === "voice_state") return J({ allowed: a.p_owner || friend, used: s.used[a.p_user] || 0, limit: a.p_owner ? null : s.per_person, ...(a.p_owner ? { per_person: s.per_person, total: s.total, friends_used: s.used[BO] || 0, parties: s.shared } : {}) });
     if (fn === "voice_spend") { const n = (s.used[a.p_user] || 0) + a.p_chars; if (!a.p_owner && n > s.per_person) return J({ ok: false, why: "person" }); s.used[a.p_user] = n; return J({ ok: true, used: n }); }
-    if (fn === "voice_share") { if (a.p_party) s.shared = a.p_on ? [a.p_party] : []; if (a.p_person != null) s.per_person = a.p_person; return new Response(null, { status: 204 }); }
+    if (fn === "voice_share") { if (v.refuse) return J({ code: v.refuse, message: "secret detail" }, 400); if (a.p_party) s.shared = a.p_on ? [a.p_party] : []; if (a.p_person != null) s.per_person = a.p_person; return new Response(null, { status: 204 }); }
   };
   v.api = await import("../api/voice.mjs"); v.stop = () => { globalThis.fetch = real; };
   v.call = (method, uid, body) => v.api[method](new Request("http://x/api/voice", { method, headers: uid ? { authorization: "Bearer " + session(uid).access_token } : {}, ...(body ? { body: JSON.stringify(body) } : {}) }));
@@ -335,7 +335,8 @@ test("the owner shares voices with a party, and a friend's phone speaks with the
   const ph = async (uid) => { const p = await phone(db, [], uid, { skin: "halo" }); await p.context().route("**/api/voice", v.route); await p.reload(); return p; };
   try {
     const a = await ph(OWNER); await a.waitForSelector("#xiShare"); assert.match(await a.innerText("#xiShare"), /Friday crew/);
-    await a.click(`label:has([data-xiparty="${f.id}"])`); await until(() => v.state.shared.includes(f.id), "the party to be shared with"); await a.selectOption("#xiPerson", "5000"); await until(() => v.state.per_person === 5000, "the limit");
+    await a.click(`label:has([data-xiparty="${f.id}"])`); await until(() => v.state.shared.includes(f.id), "the party to be shared with"); v.refuse = "21000"; await a.selectOption("#xiPerson", "20000"); await until(async () => /database needs its latest update/.test(await a.innerText("body")), "a message that doesn't blame the internet"); assert.equal(v.state.per_person, 100000);
+    assert.doesNotMatch(await (await v.call("PUT", OWNER, { person: 1 })).text(), /secret/); v.refuse = null; await a.selectOption("#xiPerson", "5000"); await until(() => v.state.per_person === 5000, "the limit");
     const b = await ph(BO); await b.waitForSelector("#voiceTest2"); assert.match(await b.innerText(".xi-box"), /shared with you/); assert.equal(await b.locator("#xiShare, #xiKeyInput, #xiKeyRemove").count(), 0);
     await b.click("#voiceBtn"); await b.click("#voiceTest2"); await until(() => v.spoken.some((x) => /GoldenEye/.test(x)), "the line"); assert.ok(v.state.used[BO] > 0); await until(async () => (await b.innerText("#xiUsed")).replace(/\D/g, "") === String(v.state.used[BO]), "the count to update");
     const store = await b.evaluate(() => JSON.stringify(localStorage)); assert.ok(!store.includes(KEY)); assert.equal(await b.evaluate(() => localStorage.getItem("pd.elevenKey")), null);

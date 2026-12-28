@@ -46,7 +46,7 @@ async function keep(env, path, bytes) {
 const signedIn = (fn) => async (request) => {
   const env = secretEnv(); if (env.error) return json({ off: env.error }, request.method === "GET" ? 200 : 503);
   try { const me = await who(request, env); return me ? await fn(request, env, me) : json({ error: "sign in first" }, 401); }
-  catch (e) { return json(/^(PGRST20\d|42P01|42883)$/.test(e?.code) ? { off: "The database still needs 0004_voices.sql" } : { error: "try again" }, 502); }
+  catch (e) { return json(/^(PGRST20\d|42P01|42883)$/.test(e?.code) ? { off: "The database still needs 0004_voices.sql" } : { error: "try again", ...(/^\w{5,8}$/.test(e?.code) ? { code: e.code } : {}) }, 502); }
 };
 const state = async (env, me) => { const s = await rpc(env, "voice_state", { p_user: me.id, p_owner: me.owner }); return { ...s, owner: me.owner, voices: s.allowed ? await voices(env) : [] }; };
 

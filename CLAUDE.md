@@ -12,7 +12,7 @@ A bet-list drinking-night app. It's a single page (`index.html`) with a service 
 - `CATALOG` in `index.html` lists every console. Each entry has the hand-picked party games (`party`), their player counts (`pp`), party picks that weren't released in the US (`nonus`), the full-list size (`full`), and whether the full list has player counts (`pl`).
 
 - `api/*.mjs` are Vercel functions: `config` hands the page the Supabase URL and publishable key (never a secret one), `keepalive` is the daily cron, `voice` speaks with the site owner's ElevenLabs key. Vercel serves the folder as it is, with no build (`vercel.json`). GitHub Pages has no `/api`, so everything that needs it stays hidden there.
-- `supabase/migrations/*.sql` is the database, run by hand in Supabase in order. Never edit one that has been run; add a new file. Phones can only read rows of parties they're in, and all writes go through functions that check membership. `sh supabase/tests/run.sh` checks the rules on a local Postgres; run it after any change there.
+- `supabase/migrations/*.sql` is the database, run by hand in Supabase in order. Never edit one that has been run; add a new file. Every `update` and `delete` needs a `where`, because Supabase refuses one without it when it comes from the app (`safeupdate`), though not in its SQL Editor. Phones can only read rows of parties they're in, and all writes go through functions that check membership. `sh supabase/tests/run.sh` checks the rules on a local Postgres; run it after any change there.
 - `vendor/` holds the Supabase library, loaded only when someone signs in or joins a night by a database code. `docs/hosting.md` is the setup guide.
 
 ## Game catalog rules

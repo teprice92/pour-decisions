@@ -3257,8 +3257,8 @@ html.has-dialog { overflow: hidden; }
     if (t.dataset.xiparty || t.id === "xiPerson" || t.id === "xiTotal") {
       t.disabled = true;
       sharedCall("PUT", t.dataset.xiparty ? { party: t.dataset.xiparty, on: t.checked } : t.id === "xiPerson" ? { person: +t.value } : { total: +t.value })
-        .then(async (q) => { if (!q.ok) throw new Error(q.status); takeShared(await q.json()); toast(t.dataset.xiparty ? (t.checked ? `${partyBy(t.dataset.xiparty)?.name || "The party"} has your voices now` : "No longer shared with that party") : "Limit changed"); })
-        .catch(() => { toast("That didn't save. Check the internet connection and try again."); if (S.tab === "history") renderHistory(); });
+        .then(async (q) => { if (!q.ok) throw { status: q.status, code: String((await q.json().catch(() => ({}))).code || "").slice(0, 8) }; takeShared(await q.json()); toast(t.dataset.xiparty ? (t.checked ? `${partyBy(t.dataset.xiparty)?.name || "The party"} has your voices now` : "No longer shared with that party") : "Limit changed"); })
+        .catch((x) => { toast(x?.code === "21000" ? "That didn't save. The site's database needs its latest update first." : x?.status ? `That didn't save. The site answered with an error (${x.code || x.status}), so it isn't your connection.` : "That didn't save. Check the internet connection and try again.", 5000); if (S.tab === "history") renderHistory(); });
       return;
     }
     if (t.id === "xiMatch") c.match = t.checked;
