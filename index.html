@@ -2229,7 +2229,7 @@ html.has-dialog { overflow: hidden; }
   <section class="view" id="view-stats" hidden></section>
   <section class="view" id="view-games" hidden></section>
   <section class="view" id="view-history" hidden></section>
-  <footer>Pour Decisions saves everything in this browser. Back it up from History. Drink responsibly and get a ride home.</footer>
+  <footer>Pour Decisions saves everything in this browser. Back it up from History. Drink responsibly and get a ride home.<br><span id="appVersion">Pour Decisions Original · version 12</span></footer>
 </main>
 
 <div class="mini-player" id="miniPlayer" hidden>
@@ -2664,6 +2664,7 @@ html.has-dialog { overflow: hidden; }
       if (!raw) return null;
       const s = JSON.parse(raw);
       if (!s || !s.night) return null;
+      if (!s.spinMode && s.night.spinMode) s.spinMode = s.night.spinMode; // picked before it was remembered between nights
       return Object.assign(fresh(), s);
     } catch { return null; }
   }
@@ -4669,6 +4670,8 @@ html.has-dialog { overflow: hidden; }
   // "Everyone spins first": each spin lands in this round's lineup (n.queue) instead of being played right away.
   // Once the table has set the order, n.queueOn plays the lineup one game at a time; turns don't move while it does.
   const roundMode = (n = N()) => n.spinMode === "round";
+  // the spin mode lives on the night so live sync shares it; the next night starts in the one just played
+  function keepSpinMode(old) { const m = old.spinMode || S.spinMode; if (m) N().spinMode = m; }
   function queueSpin(n, g, spunBy) { (n.queue = n.queue || []).push({ gameId: g.id, spunBy, by: g.by }); advanceTurn(n); }
   function nextFromQueue(n) {
     if (n.pending || !n.queueOn || n.reorder) return;
@@ -5059,7 +5062,7 @@ html.has-dialog { overflow: hidden; }
     if (e.target.closest("#editWilds")) { setTab("history"); $("#wildSettings")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" }); return; }
     const sm = e.target.closest("[data-smode]");
     if (sm) {
-      N().spinMode = sm.dataset.smode; save(); renderSpin();
+      N().spinMode = S.spinMode = sm.dataset.smode; save(); renderSpin();
       toast(sm.dataset.smode === "round" ? "Everyone spins first, then you pick the order" : "Back to one spin, one game");
       return;
     }
@@ -7231,7 +7234,7 @@ html.has-dialog { overflow: hidden; }
     const players = mode === "same" ? old.players.map((p) => crew(p, p.games.map((g) => g.title)))
       : mode === "keep" ? old.players.map((p) => crew(p, []))
       : [mkPlayer("Player 1", [], per), mkPlayer("Player 2", [], per)];
-    S.night = newNight(players); S.night.perPlayer = per; form = null;
+    S.night = newNight(players); S.night.perPlayer = per; keepSpinMode(old); form = null;
     dropPics(old);
     backupOnStart(); // the night that just ended is now safe in a backup too
     if (mode === "same") {
