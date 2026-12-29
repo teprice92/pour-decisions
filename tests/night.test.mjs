@@ -190,3 +190,13 @@ test("a theme with two announcers has them take turns, and one alone does all th
   assert.deepEqual((await run([WOMAN])).asked, [WOMAN]);
   assert.deepEqual((await run([WOMAN, MAN], { theme: { gta6: WOMAN } })).asked, [WOMAN], "a voice picked by hand wins");
 });
+test("everyone spins first stays on after a restart and into every next night", async () => {
+  const p = await start(night({ rounds: [game("r1", "ag0", "Halo 3 Ann", "a", [{ pid: "b", amt: 1 }])] }));
+  await p.click("#poolCtl summary"); await p.click('[data-smode="round"]'); await p.reload();
+  for (const mode of ["same", "keep", "new"]) {
+    const was = (await saved(p)).night.id; await p.evaluate(() => document.querySelector("#endBtn").click()); await p.click(`[data-end="${mode}"]`);
+    await until(async () => (await saved(p)).night.id !== was, "the next night"); assert.equal((await saved(p)).night.spinMode, "round", mode);
+    await p.evaluate(() => { const s = JSON.parse(localStorage.getItem("pourDecisions.v1")); s.night.started = Date.now(); localStorage.setItem("pourDecisions.v1", JSON.stringify(s)); }); await p.reload();
+  }
+  await done(p);
+});

@@ -202,6 +202,16 @@ test("settings changed on two phones are combined; theme and sound stay per phon
   for (const s of [x, y]) { assert.equal(s.defaultShots, 3); assert.equal(s.waterEvery, 5); assert.equal(s.confetti, true); }
   assert.equal(x.skin, "xbox"); assert.equal(y.skin, "halo"); await a.context().close(); await b.context().close();
 });
+test("the spin mode follows the account, also when it was saved before that existed, but not into a night being played", async () => {
+  const db = fakeDb(), a = await phone(db); await synced(a); // an account and a phone that synced before the spin mode was a setting
+  await a.evaluate(() => { const m = JSON.parse(localStorage.getItem("pd.cloud")); delete m.prefs.base.spinMode; localStorage.setItem("pd.cloud", JSON.stringify(m)); }); delete db.settings.get("ann").data.spinMode;
+  await a.evaluate(() => { const s = JSON.parse(localStorage.getItem("pourDecisions.v1")); delete s.spinMode; s.night.spinMode = "round"; localStorage.setItem("pourDecisions.v1", JSON.stringify(s)); }); await a.reload();
+  await until(() => db.settings.get("ann").data.spinMode === "round", "the mode online");
+  const b = await phone(db), c = await phone(db, [], "ann", { night: night({ id: "busy" }) });
+  for (const p of [b, c]) await until(async () => (await saved(p)).spinMode === "round", "the setting");
+  assert.equal((await saved(b)).night.spinMode, "round"); assert.notEqual((await saved(c)).night.spinMode, "round");
+  for (const p of [a, b, c]) { assert.deepEqual(p.errors, []); await p.context().close(); }
+});
 test("a deleted theme stays deleted, and nights still sync when the settings table is missing", async () => {
   const db = fakeDb(), a = await phone(db, [past("n1")], "ann", { customThemes: [THEME, { ...THEME, id: "c_two", label: "Two" }] }), b = await phone(db); await synced(a); await check(b); await until(async () => (await look(b)).customThemes?.length === 2, "the themes");
   await a.evaluate(() => { const s = JSON.parse(localStorage.getItem("pourDecisions.v1")); s.customThemes = s.customThemes.slice(1); localStorage.setItem("pourDecisions.v1", JSON.stringify(s)); }); await a.reload(); await until(() => db.settings.get("ann").data.customThemes.length === 1, "the delete");
@@ -254,9 +264,10 @@ test("saving at the same moment loses nothing, even without realtime", async () 
 test("ending the party's night files it on every phone and lets go of the room", async () => {
   const db = fakeDb(), f = db.addParty("Friday crew", ["ann", "bo"], { rules: [{ id: "p", text: "Party rule", amt: 1 }] }), a = await livePhone(db, "ann", playing(f.id, { rounds: [game("r1", "ag0", "Halo 3 Ann", "a", [{ pid: "b", amt: 1 }])] })); await until(() => db.live.size, "a room");
   const b = await livePhone(db, "bo"); await joinLive(b); await until(async () => !(await b.isVisible("#sheet")), "the sheet to close");
+  await a.click("#poolCtl summary"); await a.click('[data-smode="round"]'); await until(async () => (await saved(b)).night.spinMode === "round", "the spin mode on Bo's phone");
   await a.click("#endBtn"); await a.click('[data-end="new"]');
   await until(async () => (await saved(b)).archive.some((x) => x.id === "live1"), "the night in Bo's History"); await until(async () => !(await code(a)) && !(await code(b)), "both let go");
-  const s = await saved(b), t = await saved(a); assert.ok(!s.night.started); assert.notEqual(s.night.id, "live1"); assert.notEqual(s.night.id, t.night.id); assert.equal(s.night.party, f.id); assert.equal(s.houseRules[0].text, "Party rule"); assert.equal(s.archive[0].rounds.length, 1); assert.ok(s.archive[0].ended);
+  const s = await saved(b), t = await saved(a); assert.ok(!s.night.started); assert.notEqual(s.night.id, "live1"); assert.equal(s.night.spinMode, "round"); assert.equal(t.night.spinMode, "round"); assert.notEqual(s.night.id, t.night.id); assert.equal(s.night.party, f.id); assert.equal(s.houseRules[0].text, "Party rule"); assert.equal(s.archive[0].rounds.length, 1); assert.ok(s.archive[0].ended);
   await until(() => db.night("live1", f.id), "the night in the database"); assert.equal([...db.live.values()][0].playing, false); assert.equal([...db.rows.values()].filter((r) => r.id === "live1" && !r.deleted_at).length, 1); assert.deepEqual([a.errors, b.errors], [[], []]);
   await b.waitForTimeout(500); assert.equal(await b.locator("#pmLiveNo").count(), 0); await a.context().close(); await b.context().close();
 });

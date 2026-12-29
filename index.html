@@ -2669,6 +2669,7 @@ html.has-dialog { overflow: hidden; }
       if (!raw) return null;
       const s = JSON.parse(raw);
       if (!s || !s.night) return null;
+      if (!s.spinMode && s.night.spinMode) s.spinMode = s.night.spinMode; // picked before it was remembered between nights
       return Object.assign(fresh(), s);
     } catch { return null; }
   }
@@ -4767,6 +4768,8 @@ html.has-dialog { overflow: hidden; }
   // "Everyone spins first": each spin lands in this round's lineup (n.queue) instead of being played right away.
   // Once the table has set the order, n.queueOn plays the lineup one game at a time; turns don't move while it does.
   const roundMode = (n = N()) => n.spinMode === "round";
+  // the spin mode lives on the night so live sync shares it; the next night starts in the one just played
+  function keepSpinMode(old) { const m = old.spinMode || S.spinMode; if (m) N().spinMode = m; }
   function queueSpin(n, g, spunBy) { (n.queue = n.queue || []).push({ gameId: g.id, spunBy, by: g.by }); advanceTurn(n); }
   function nextFromQueue(n) {
     if (n.pending || !n.queueOn || n.reorder) return;
@@ -5157,7 +5160,7 @@ html.has-dialog { overflow: hidden; }
     if (e.target.closest("#editWilds")) { setTab("history"); $("#wildSettings")?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" }); return; }
     const sm = e.target.closest("[data-smode]");
     if (sm) {
-      N().spinMode = sm.dataset.smode; save(); renderSpin();
+      N().spinMode = S.spinMode = sm.dataset.smode; save(); renderSpin();
       toast(sm.dataset.smode === "round" ? "Everyone spins first, then you pick the order" : "Back to one spin, one game");
       return;
     }
@@ -6873,7 +6876,7 @@ html.has-dialog { overflow: hidden; }
     const crew = night.players.map((p) => crewPlayer({ ...p, ...pics.get(p.id) }, [], night.perPlayer)); night.pending = null;
     if (cur.id !== night.id && livePlaying(cur) && !cur.sample) { cur.ended = Date.now(); cur.pending = null; file(cur); }
     syncDisconnect(); syncReset(); S.sync = null; file(night); if (rules) S.houseRules = rules;
-    S.night = newNight(crew); S.night.perPlayer = night.perPlayer; if (night.party) S.night.party = night.party;
+    S.night = newNight(crew); S.night.perPlayer = night.perPlayer; keepSpinMode(night); if (night.party) S.night.party = night.party;
     form = null; mainWheel._parked = false; save(); syncUI(); renderWhenFree(); setTimeout(liveLook, 1500);
     bridgeEnd();
     toast("Another phone ended the night. It's saved in History."); openSheet("recap", night);
@@ -7027,7 +7030,7 @@ html.has-dialog { overflow: hidden; }
   // phone keeps its own, and the account remembers the last change for the next new phone. Each key has its default.
   // Tilt, which voices a phone has, live sync, backup files, photos and the ElevenLabs key and settings stay on the phone.
   // mem.prefs is { rev, base }: base is what was last agreed, so changes made on two phones are merged (merge3).
-  const PREFS = { defaultShots: 1, winnerHalf: false, wildSlices: 2, wildEnabled: {}, betStake: 0.5, streakBonus: 0.5, waterEvery: 3, confetti: true, vibrate: true, animArt: true, prevOn: true,
+  const PREFS = { defaultShots: 1, winnerHalf: false, wildSlices: 2, wildEnabled: {}, betStake: 0.5, streakBonus: 0.5, waterEvery: 3, confetti: true, vibrate: true, animArt: true, prevOn: true, spinMode: "one",
     libHidden: [], tags: {}, customThemes: [], subGames: {}, themeMusic: {}, houseRules: null };
   const STARTERS = { skin: "xbox", sound: true, music: false, musicVol: 40, voice: false, wheelStyle: "big", tmPick: {}, tmRotate: {} };
   const PREF_KEYS = [...Object.keys(PREFS), ...Object.keys(STARTERS)], prefDefault = (k) => (k in PREFS ? PREFS[k] : STARTERS[k]);
@@ -7041,6 +7044,7 @@ html.has-dialog { overflow: hidden; }
     if (k === "customThemes") return Array.isArray(v) ? v.filter((t) => t && /^c_[a-z0-9]+$/.test(t.id || "")).slice(0, 60).map(cleanTheme) : d;
     if (k === "libHidden") return Array.isArray(v) ? v.filter((x) => typeof x === "string").map((x) => x.slice(0, 300)) : d;
     if (k === "skin") return typeof v === "string" && (SKINS[v] ? !SKINS[v].custom || /^c_[a-z0-9]+$/.test(v) : /^c_[a-z0-9]+$/.test(v)) ? v : d;
+    if (k === "spinMode") return v === "round" ? v : d;
     if (k === "wheelStyle") return v === "classic" ? v : d;
     if (typeof d === "boolean") return typeof v === "boolean" ? v : d;
     if (typeof d === "number") return Number.isFinite(v) && v >= 0 && v <= PREF_NUM[k] ? v : d;
@@ -7063,6 +7067,7 @@ html.has-dialog { overflow: hidden; }
       S.musicGone = [...(S.musicGone || []).filter((g) => !now.has(g)), ...keys(S.themeMusic).filter((g) => !now.has(g))].slice(-300);
     }
     S[k] = JSON.parse(JSON.stringify(v));
+    if (k === "spinMode" && !S.sync && !N().started && !N().rounds.length) N().spinMode = v; // a night being played keeps its own
   }
   async function prefsSync(mem, ask, sb) {
     const saved = (await ask(sb.from("settings").select("data,rev").limit(1)))[0], raw = saved ? saved.data : {};
@@ -7076,7 +7081,7 @@ html.has-dialog { overflow: hidden; }
         next = !had && same(mine, d) ? theirs : mine; // only a phone still on the default takes it
         out[k] = (had ? same(mine, base[k]) : saved && !same(theirs, d)) ? theirs : next;
       } else {
-        next = k === "houseRules" && (!had || !mine || !theirs) ? (had ? merge3(base[k], mine, theirs, "pending") : theirs || mine) : merge3(had ? base[k] : d, mine, theirs, k);
+        next = k === "houseRules" && (!had || !mine || !theirs) ? (had ? merge3(base[k], mine, theirs, "pending") : theirs || mine) : merge3(had && k in base ? base[k] : d, mine, theirs, k);
         next = out[k] = cleanPref(k, next);
       }
       seen[k] = next;
@@ -8124,7 +8129,7 @@ html.has-dialog { overflow: hidden; }
     const players = mode === "same" ? old.players.map((p) => crew(p, p.games.map((g) => g.title)))
       : mode === "keep" ? old.players.map((p) => crew(p, []))
       : [mkPlayer("Player 1", [], per), mkPlayer("Player 2", [], per)];
-    S.night = newNight(players); S.night.perPlayer = per; form = null;
+    S.night = newNight(players); S.night.perPlayer = per; keepSpinMode(old); form = null;
     if (old.party) S.night.party = old.party;
     if (mode === "new") setNightParty(""); // a new crew starts outside the party, with its own house rules back
     dropPics(old);
