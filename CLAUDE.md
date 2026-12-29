@@ -69,6 +69,7 @@ Run `cd tests && npm test` before every push (see the README's Tests section), a
 - Players sitting out have `p.out`. Use `inPlay()` for anything about who plays, drinks or wins now, `turnIndex()` / `spinner()` for whose turn it is (never `n.turn % length`), and `n.players` for records, stats and logging past games.
 - In a result form, `d.man` ("in"/"out") marks a drinker ticked by hand, so it survives a change of winner or amount. Change drinkers through `tickDrinker`, `stepDrinker`, `levelDrinks` and `applyWinnerRule`.
 
+- Version: every change to the app bumps `VERSION` in `sw.js` and the number in `#appVersion` (the footer in `index.html`) together; a test checks they match. This branch is "Online"; the other app is "Original" on `main` (GitHub Pages), with its own numbers.
 - Saved state (`S`) must stay backward compatible. Old saves can be missing newer fields, so default them when reading.
 - Avoid full re-renders on `change` or `blur` while someone may be tapping, because they swallow the next tap. Update text in place on `input` instead.
 - When killing the local test server, use `pkill -f "[h]ttp.server 8765"` in its own command. A plain pattern also matches the shell running it and kills it.

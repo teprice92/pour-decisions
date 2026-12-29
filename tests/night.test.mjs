@@ -200,3 +200,7 @@ test("everyone spins first stays on after a restart and into every next night", 
   }
   await done(p);
 });
+test("the footer says which app this is, with the same version as the offline cache", async () => {
+  const p = await start(night()), sw = await (await fetch(web.url + "sw.js")).text();
+  assert.equal(await p.innerText("#appVersion"), `Pour Decisions Online · version ${sw.match(/VERSION = "v(\d+)"/)[1]}`); await done(p);
+});
